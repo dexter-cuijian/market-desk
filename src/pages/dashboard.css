@@ -1,3 +1,32 @@
+.dashboard-index-meta {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-index-meta button {
+  margin-left: auto;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+}
+
+.dashboard-index-observation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .dashboard-trend-header {
   flex-wrap: wrap;
 }
@@ -37,10 +66,9 @@
   vertical-align: middle;
 }
 
-.dashboard-intraday-readout button {
-  padding: 0;
-  border: 0;
-  background: transparent;
+.dashboard-intraday-observation {
+  margin-left: auto;
+  color: var(--faint);
 }
 
 .dashboard-intraday-chart {
@@ -51,13 +79,6 @@
   flex-direction: column;
   padding: 14px;
   text-align: center;
-}
-
-.dashboard-intraday-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
 }
 
 .dashboard-trend-caption {
@@ -71,11 +92,19 @@
 }
 
 @media (max-width: 680px) {
+  .dashboard-index-meta {
+    padding-inline: 8px;
+  }
+
+  .dashboard-index-meta button {
+    min-height: 36px;
+  }
+
   .dashboard-intraday-chart {
     height: 170px;
   }
 
-  .dashboard-intraday-readout button {
-    min-height: 36px;
+  .dashboard-intraday-observation {
+    margin-left: 0;
   }
 }

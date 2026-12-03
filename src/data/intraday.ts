@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 
 const indexCodes = ['sh000001', 'sz399001', 'sh000300'] as const;
 const tencentDay = 'https://web.ifzq.gtimg.cn/appstock/app/day/query';
+const tradingPollMs = 15_000;
+const idlePollMs = 300_000;
 const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Shanghai', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -14,15 +16,23 @@ export interface IntradayPoint {
 }
 
 export interface IntradaySeries {
+  tradingDate: string;
   previousClose: number;
   points: IntradayPoint[];
 }
 
+export interface IntradayQuote {
+  tradingDate: string;
+  time: string;
+  price: number;
+  previousClose: number;
+}
+
 export interface IntradaySnapshot {
   generatedAt: string;
-  tradingDate: string;
   source: string;
-  indices: Record<string, IntradaySeries>;
+  indices: Partial<Record<string, IntradaySeries>>;
+  quotes: Partial<Record<string, IntradayQuote>>;
 }
 
 type Session = 'closed' | 'premarket' | 'trading' | 'lunch' | 'after-close';
@@ -48,7 +58,24 @@ const positive = (input: unknown) => {
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 
-function parseSeries(rows: unknown[], previousClose: number, lastTime: string): IntradaySeries | null {
+function parseQuote(input: unknown, now: Date): IntradayQuote | undefined {
+  if (!Array.isArray(input)) return;
+  // Tencent's quote array includes the current price, previous close and exchange timestamp.
+  const price = positive(input[3]);
+  const previousClose = positive(input[4]);
+  const timestamp = typeof input[30] === 'string'
+    ? /^(\d{4})(\d{2})(\d{2})([01]\d|2[0-3])([0-5]\d)([0-5]\d)$/.exec(input[30])
+    : null;
+  if (price === null || previousClose === null || !timestamp) return;
+  const [, year, month, day, hour, minute, second] = timestamp;
+  const tradingDate = `${year}-${month}-${day}`;
+  const time = `${hour}:${minute}:${second}`;
+  const observedAt = Date.parse(`${tradingDate}T${time}+08:00`);
+  if (!Number.isFinite(observedAt) || observedAt > now.getTime() + 30_000) return;
+  return { tradingDate, time, price, previousClose };
+}
+
+function parseSeries(rows: unknown[], tradingDate: string, previousClose: number, lastTime: string): IntradaySeries | null {
   const points: IntradayPoint[] = [];
   let lastLots = 0;
   for (const row of rows) {
@@ -65,51 +92,80 @@ function parseSeries(rows: unknown[], previousClose: number, lastTime: string): 
     lastLots = lots;
   }
   // The provider supplies a zero-volume 09:30 placeholder before actual trades.
-  return lastLots > 0 ? { previousClose, points } : null;
+  return lastLots > 0 ? { tradingDate, previousClose, points } : null;
 }
 
 export function buildIntradaySnapshot(payloads: Record<string, unknown>, now: Date): IntradaySnapshot {
   const clock = getIntradaySession(now);
-  const sessions = indexCodes.map(code => {
+  const indices: IntradaySnapshot['indices'] = {};
+  const quotes: IntradaySnapshot['quotes'] = {};
+  for (const code of indexCodes) {
     const response = record(payloads[code]);
-    const days = record(record(response?.data)?.[code])?.data;
-    const seriesByDate = new Map<string, IntradaySeries>();
-    if (response?.code !== 0 || !Array.isArray(days)) return seriesByDate;
+    if (response?.code !== 0) continue;
+    const symbol = record(record(response.data)?.[code]);
+    const quote = parseQuote(record(symbol?.qt)?.[code], now);
+    if (quote) quotes[code] = quote;
+    const days = symbol?.data;
+    if (!Array.isArray(days)) continue;
     for (const raw of days) {
       const day = record(raw);
       if (typeof day?.date !== 'string' || !/^\d{8}$/.test(day.date) || !Array.isArray(day.data)) continue;
       const date = day.date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-      if (date > clock.date) continue;
+      if (date > clock.date || date <= (indices[code]?.tradingDate ?? '')) continue;
       const previousClose = positive(day.prec);
       if (previousClose === null) continue;
-      const series = parseSeries(day.data, previousClose, date === clock.date ? clock.time : '15:00');
-      if (series) seriesByDate.set(date, series);
+      const series = parseSeries(day.data, date, previousClose, date === clock.date ? clock.time : '15:00');
+      if (series) indices[code] = series;
     }
-    return seriesByDate;
-  });
-  const tradingDate = [...sessions[0].keys()].sort().reverse().find(date => sessions.every(series => series.has(date)));
-  if (!tradingDate) throw new Error('暂未获取到三大指数同一交易日的分时数据。');
-  const indices: Record<string, IntradaySeries> = {};
-  indexCodes.forEach((code, index) => {
-    const series = sessions[index].get(tradingDate);
-    if (series) indices[code] = series;
-  });
-  return { generatedAt: now.toISOString(), tradingDate, source: '腾讯证券', indices };
+  }
+  if (!Object.keys(indices).length && !Object.keys(quotes).length) throw new Error('暂未获取到指数分时数据。');
+  return { generatedAt: now.toISOString(), source: '腾讯证券', indices, quotes };
 }
 
 async function loadIntraday(signal: AbortSignal) {
-  const responses = await Promise.all(indexCodes.map(async code => {
-    const response = await fetch(`${tencentDay}?code=${code}`, { cache: 'no-store', credentials: 'omit', signal });
-    if (!response.ok) throw new Error('分时数据暂不可用。');
-    return [code, await response.json()] as const;
+  const stamp = Math.floor(Date.now() / tradingPollMs);
+  const responses = await Promise.allSettled(indexCodes.map(async code => {
+    const response = await fetch(`${tencentDay}?code=${code}&_=${stamp}`, { cache: 'no-store', credentials: 'omit', signal });
+    if (!response.ok) return null;
+    return await response.json();
   }));
-  return buildIntradaySnapshot(Object.fromEntries(responses), new Date());
+  const payloads: Record<string, unknown> = {};
+  responses.forEach((response, index) => {
+    if (response.status === 'fulfilled') payloads[indexCodes[index]] = response.value;
+  });
+  return buildIntradaySnapshot(payloads, new Date());
 }
 
-function movesBackward(next: IntradaySnapshot, previous: IntradaySnapshot) {
-  if (next.tradingDate !== previous.tradingDate) return next.tradingDate < previous.tradingDate;
-  return indexCodes.some(code =>
-    next.indices[code].points.at(-1)!.time < previous.indices[code].points.at(-1)!.time);
+export function mergeIntradaySnapshots(previous: IntradaySnapshot | null, next: IntradaySnapshot): IntradaySnapshot {
+  if (!previous) return next;
+  const indices = { ...previous.indices };
+  const quotes = { ...previous.quotes };
+  for (const code of indexCodes) {
+    const incomingQuote = next.quotes[code];
+    const currentQuote = quotes[code];
+    if (incomingQuote && (!currentQuote ||
+        `${incomingQuote.tradingDate}T${incomingQuote.time}` >= `${currentQuote.tradingDate}T${currentQuote.time}`)) {
+      quotes[code] = incomingQuote;
+    }
+    const incoming = next.indices[code];
+    const current = indices[code];
+    if (!incoming) continue;
+    const end = incoming.points.at(-1);
+    const last = current?.points.at(-1);
+    if (!end) continue;
+    if (current && (incoming.tradingDate < current.tradingDate ||
+        (incoming.tradingDate === current.tradingDate && last && end.time < last.time))) continue;
+    indices[code] = incoming;
+  }
+  return { ...next, indices, quotes };
+}
+
+function pollDelay(now: Date) {
+  const { state, time } = getIntradaySession(now);
+  const nearTrading = (state === 'premarket' && time >= '09:25') ||
+    (state === 'lunch' && (time < '11:35' || time >= '12:55')) ||
+    (state === 'after-close' && time < '15:05');
+  return state === 'trading' || nearTrading ? tradingPollMs : idlePollMs;
 }
 
 export function useIntraday() {
@@ -121,46 +177,40 @@ export function useIntraday() {
   useEffect(() => {
     let active = true;
     let controller: AbortController | undefined;
-    let lastRequest = 0;
+    let pollTimer = 0;
 
     async function refresh() {
-      if (document.visibilityState === 'hidden') return;
-      const now = new Date();
-      setResult(previous => ({ ...previous, now }));
-      const { state, time } = getIntradaySession(now);
-      const recentlyTrading = (state === 'lunch' && time < '11:35') || (state === 'after-close' && time < '15:05');
-      const pollInterval = state === 'trading' || recentlyTrading ? 60_000 : 300_000;
-      if (controller || now.getTime() - lastRequest < pollInterval) return;
-
-      lastRequest = now.getTime();
-      controller = new AbortController();
-      const timeout = window.setTimeout(() => controller?.abort(), 10_000);
-      setResult(previous => ({ ...previous, loading: previous.data === null }));
+      window.clearTimeout(pollTimer);
+      if (!active || document.visibilityState === 'hidden' || controller) return;
+      const request = new AbortController();
+      controller = request;
+      const timeout = window.setTimeout(() => request.abort(), 10_000);
+      setResult(previous => ({ ...previous, loading: previous.data === null, now: new Date() }));
       try {
-        const data = await loadIntraday(controller.signal);
+        const data = await loadIntraday(request.signal);
         if (!active) return;
-        setResult(previous => previous.data && movesBackward(data, previous.data)
-          ? { ...previous, error: '来源暂未提供最新分时，已保留上次数据。', loading: false }
-          : { data, error: null, loading: false, now: new Date() });
+        setResult(previous => ({
+          data: mergeIntradaySnapshots(previous.data, data), error: null, loading: false, now: new Date(),
+        }));
       } catch {
-        if (active) setResult(previous => ({ ...previous, error: '分时数据获取失败，请稍后重试。', loading: false }));
+        if (active) setResult(previous => ({
+          ...previous, error: '分时数据获取失败，请稍后重试。', loading: false, now: new Date(),
+        }));
       } finally {
         window.clearTimeout(timeout);
-        controller.abort();
         controller = undefined;
+        if (active && document.visibilityState === 'visible') {
+          pollTimer = window.setTimeout(refresh, pollDelay(new Date()));
+        }
       }
     }
 
     void refresh();
-    const interval = window.setInterval(refresh, 60_000);
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastRequest >= 60_000) lastRequest = 0;
-      void refresh();
-    };
+    const onVisibility = () => void refresh();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active = false;
-      window.clearInterval(interval);
+      window.clearTimeout(pollTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       controller?.abort();
     };
