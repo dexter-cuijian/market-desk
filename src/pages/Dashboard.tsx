@@ -5,7 +5,7 @@ import { TrendChart } from '../charts/TrendChart';
 import { EmptyState, SectionHeading } from '../components/ui';
 import { QuoteTable } from '../components/QuoteTable';
 import { useStock } from '../data/client';
-import { getIntradaySession, useIntraday } from '../data/intraday';
+import { getIntradaySession, useIntraday, useWatchQuotes } from '../data/intraday';
 import type { MarketOverview } from '../data/types';
 import { cny, direction, number, percent } from '../utils/format';
 import './dashboard.css';
@@ -87,7 +87,9 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const baseline = sessionSeries?.previousClose ?? selected?.spot?.previousClose;
   const closes = period !== 'intraday' ? trend.data?.candles.raw.slice(-period).map(point => ({ date: point.date, value: point.close })) ?? [] : [];
   const byCode = new Map(market.stocks.map(stock => [stock.code, stock]));
-  const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []);
+  const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []).slice(0, 6);
+  const watchQuotes = useWatchQuotes(watched.map(quote => quote.code));
+  const watchDate = getIntradaySession(watchQuotes.now).date;
   const { up, down, flat } = market.breadth;
   const width = (value: number | null) => up != null && down != null && flat != null && up + down + flat > 0 ?
     (value ?? 0) / (up + down + flat) * 100 : 0;
@@ -96,7 +98,7 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   return <div className="page-stack dashboard">
     <header className="page-heading dashboard-heading">
       <div><div className="market-date"><CalendarDays size={14} aria-hidden="true" /> {market.meta.tradingDate} · 收盘快照</div>
-        <h1>市场总览</h1><p>查看主要指数分时，回顾市场广度和自选股收盘表现。</p>
+        <h1>市场总览</h1><p>查看主要指数与自选股报价，回顾市场收盘表现。</p>
       </div>
       <a className="button watch-shortcut" href="#/watchlist"><Star size={16} />打开自选股<ArrowRight size={15} /></a>
     </header>
@@ -191,8 +193,13 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
 
     <div className="dashboard-bottom">
       <section className="panel">
-        <SectionHeading title="自选股概览" meta={`${market.meta.tradingDate} 收盘 · ${watched.length} 只证券有报价`} action={<a className="text-link" href="#/watchlist">查看自选 <ArrowRight size={15} /></a>} />
-        {watched.length ? <QuoteTable rows={watched.slice(0, 6)} watched={watchlist} toggleWatch={toggleWatch} />
+        <SectionHeading title="自选股概览" meta={`腾讯证券报价（北京时间） · 成交额等指标为 ${market.meta.tradingDate} 收盘数据`} action={<a className="text-link" href="#/watchlist">查看自选 <ArrowRight size={15} /></a>} />
+        {watched.length && watchQuotes.error ? <div className="dashboard-watch-status">
+          <span role="status">自选股报价更新失败</span>
+          <button type="button" className="text-link" onClick={watchQuotes.retry}>刷新行情</button>
+        </div> : null}
+        {watched.length ? <QuoteTable rows={watched} watched={watchlist} toggleWatch={toggleWatch}
+          intraday={{ date: watchDate, snapshotDate: market.meta.tradingDate, quotes: watchQuotes.quotes }} />
           : <EmptyState action={<a className="button" href="#/watchlist">管理自选</a>}>自选股为空，或当前快照没有自选股的报价。</EmptyState>}
       </section>
       <section className="panel signals-panel">

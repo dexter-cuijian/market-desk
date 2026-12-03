@@ -91,12 +91,36 @@
   margin-left: auto;
 }
 
+.quote-observed-at {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.dashboard-watch-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 16px 8px;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.dashboard-watch-status button {
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+}
+
 @media (max-width: 680px) {
   .dashboard-index-meta {
     padding-inline: 8px;
   }
 
-  .dashboard-index-meta button {
+  .dashboard-index-meta button,
+  .dashboard-watch-status button {
     min-height: 36px;
   }
 

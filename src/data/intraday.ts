@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 const indexCodes = ['sh000001', 'sz399001', 'sh000300'] as const;
 const tencentDay = 'https://web.ifzq.gtimg.cn/appstock/app/day/query';
+const tencentQuotes = 'https://qt.gtimg.cn/q=';
 const tradingPollMs = 15_000;
 const idlePollMs = 300_000;
 const shanghaiClock = new Intl.DateTimeFormat('en-GB', {
@@ -32,8 +33,10 @@ export interface IntradaySnapshot {
   generatedAt: string;
   source: string;
   indices: Partial<Record<string, IntradaySeries>>;
-  quotes: Partial<Record<string, IntradayQuote>>;
+  quotes: IntradayQuotes;
 }
+
+type IntradayQuotes = Partial<Record<string, IntradayQuote>>;
 
 type Session = 'closed' | 'premarket' | 'trading' | 'lunch' | 'after-close';
 
@@ -73,6 +76,32 @@ function parseQuote(input: unknown, now: Date): IntradayQuote | undefined {
   const observedAt = Date.parse(`${tradingDate}T${time}+08:00`);
   if (!Number.isFinite(observedAt) || observedAt > now.getTime() + 30_000) return;
   return { tradingDate, time, price, previousClose };
+}
+
+export function watchQuoteSymbols(codes: readonly string[]): string[] {
+  return [...new Set(codes.flatMap(code => {
+    if (/^6\d{5}$/.test(code)) return ['sh' + code];
+    if (/^[03]\d{5}$/.test(code)) return ['sz' + code];
+    if (/^(?:[48]\d{5}|92\d{4})$/.test(code)) return ['bj' + code];
+    return [];
+  }))];
+}
+
+export function parseWatchQuotes(body: string, symbols: readonly string[], now: Date): IntradayQuotes {
+  const requested = new Set(symbols);
+  const quotes: IntradayQuotes = {};
+  // Tencent's batch endpoint returns GBK text. Parse the records without running the response as code.
+  for (const line of body.split(/\r?\n/)) {
+    const entry = /^v_((?:sh|sz|bj)(\d{6}))="([^"]*)";?$/.exec(line.trim());
+    if (!entry) continue;
+    const [, symbol, code, bodyFields] = entry;
+    if (!requested.has(symbol)) continue;
+    const fields = bodyFields.split('~');
+    if (fields[2] !== code) continue;
+    const quote = parseQuote(fields, now);
+    if (quote) quotes[code] = quote;
+  }
+  return quotes;
 }
 
 function parseSeries(rows: unknown[], tradingDate: string, previousClose: number, lastTime: string): IntradaySeries | null {
@@ -136,17 +165,22 @@ async function loadIntraday(signal: AbortSignal) {
   return buildIntradaySnapshot(payloads, new Date());
 }
 
+async function loadWatchQuotes(symbols: readonly string[], signal: AbortSignal) {
+  const stamp = Math.floor(Date.now() / tradingPollMs);
+  const response = await fetch(`${tencentQuotes}${symbols.join(',')}?_=${stamp}`, {
+    cache: 'no-store', credentials: 'omit', signal,
+  });
+  if (!response.ok) throw new Error('自选股报价暂不可用。');
+  const body = new TextDecoder('gbk').decode(await response.arrayBuffer());
+  const quotes = parseWatchQuotes(body, symbols, new Date());
+  if (!Object.keys(quotes).length) throw new Error('未收到自选股报价。');
+  return quotes;
+}
+
 export function mergeIntradaySnapshots(previous: IntradaySnapshot | null, next: IntradaySnapshot): IntradaySnapshot {
   if (!previous) return next;
   const indices = { ...previous.indices };
-  const quotes = { ...previous.quotes };
   for (const code of indexCodes) {
-    const incomingQuote = next.quotes[code];
-    const currentQuote = quotes[code];
-    if (incomingQuote && (!currentQuote ||
-        `${incomingQuote.tradingDate}T${incomingQuote.time}` >= `${currentQuote.tradingDate}T${currentQuote.time}`)) {
-      quotes[code] = incomingQuote;
-    }
     const incoming = next.indices[code];
     const current = indices[code];
     if (!incoming) continue;
@@ -157,7 +191,19 @@ export function mergeIntradaySnapshots(previous: IntradaySnapshot | null, next: 
         (incoming.tradingDate === current.tradingDate && last && end.time < last.time))) continue;
     indices[code] = incoming;
   }
-  return { ...next, indices, quotes };
+  return { ...next, indices, quotes: mergeIntradayQuotes(previous.quotes, next.quotes) };
+}
+
+function mergeIntradayQuotes(previous: IntradayQuotes | null, next: IntradayQuotes): IntradayQuotes {
+  const quotes = { ...previous };
+  for (const [code, incoming] of Object.entries(next)) {
+    if (!incoming) continue;
+    const current = quotes[code];
+    if (!current || `${incoming.tradingDate}T${incoming.time}` >= `${current.tradingDate}T${current.time}`) {
+      quotes[code] = incoming;
+    }
+  }
+  return quotes;
 }
 
 function pollDelay(now: Date) {
@@ -168,13 +214,19 @@ function pollDelay(now: Date) {
   return state === 'trading' || nearTrading ? tradingPollMs : idlePollMs;
 }
 
-export function useIntraday() {
-  const [result, setResult] = useState<{ data: IntradaySnapshot | null; error: string | null; loading: boolean; now: Date }>(
+function useMarketPolling<T>(
+  load: ((signal: AbortSignal) => Promise<T>) | null,
+  merge: (previous: T | null, next: T) => T,
+  failureMessage: string,
+) {
+  const [result, setResult] = useState<{ data: T | null; error: string | null; loading: boolean; now: Date }>(
     () => ({ data: null, error: null, loading: true, now: new Date() }),
   );
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!load) return;
+    const loadData = load;
     let active = true;
     let controller: AbortController | undefined;
     let pollTimer = 0;
@@ -187,14 +239,14 @@ export function useIntraday() {
       const timeout = window.setTimeout(() => request.abort(), 10_000);
       setResult(previous => ({ ...previous, loading: previous.data === null, now: new Date() }));
       try {
-        const data = await loadIntraday(request.signal);
+        const data = await loadData(request.signal);
         if (!active) return;
         setResult(previous => ({
-          data: mergeIntradaySnapshots(previous.data, data), error: null, loading: false, now: new Date(),
+          data: merge(previous.data, data), error: null, loading: false, now: new Date(),
         }));
       } catch {
         if (active) setResult(previous => ({
-          ...previous, error: '分时数据获取失败，请稍后重试。', loading: false, now: new Date(),
+          ...previous, error: failureMessage, loading: false, now: new Date(),
         }));
       } finally {
         window.clearTimeout(timeout);
@@ -214,7 +266,30 @@ export function useIntraday() {
       document.removeEventListener('visibilitychange', onVisibility);
       controller?.abort();
     };
-  }, [attempt]);
+  }, [attempt, load, merge, failureMessage]);
 
   return { ...result, retry: () => setAttempt(value => value + 1) };
+}
+
+export function useIntraday() {
+  return useMarketPolling(loadIntraday, mergeIntradaySnapshots, '分时数据获取失败，请稍后重试。');
+}
+
+const emptyQuotes: IntradayQuotes = {};
+
+export function useWatchQuotes(codes: readonly string[]) {
+  const key = watchQuoteSymbols(codes).sort().join(',');
+  const load = useMemo(() => {
+    if (!key) return null;
+    const symbols = key.split(',');
+    return (signal: AbortSignal) => loadWatchQuotes(symbols, signal);
+  }, [key]);
+  const result = useMarketPolling(load, mergeIntradayQuotes, '自选股报价获取失败，请稍后重试。');
+  return {
+    quotes: result.data ?? emptyQuotes,
+    loading: load !== null && result.loading,
+    error: load ? result.error : null,
+    retry: result.retry,
+    now: result.now,
+  };
 }

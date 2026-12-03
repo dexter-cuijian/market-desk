@@ -1,12 +1,18 @@
 import { Star } from 'lucide-react';
+import type { IntradayQuote } from '../data/intraday';
 import type { Quote } from '../data/types';
 import { cny, direction, number, percent } from '../utils/format';
 
-export function QuoteTable({ rows, watched, toggleWatch, returns = false }: {
+export function QuoteTable({ rows, watched, toggleWatch, returns = false, intraday }: {
   rows: Quote[];
   watched: string[];
   toggleWatch: (code: string) => void;
   returns?: boolean;
+  intraday?: {
+    date: string;
+    snapshotDate: string;
+    quotes: Partial<Record<string, IntradayQuote>>;
+  };
 }) {
   return <div className="table-scroll" tabIndex={0} aria-label="证券报价表，可横向滚动">
     <table className="data-table quote-table">
@@ -17,9 +23,15 @@ export function QuoteTable({ rows, watched, toggleWatch, returns = false }: {
       </tr></thead>
       <tbody>{rows.map(row => {
         const active = watched.includes(row.code);
+        const observed = intraday?.quotes[row.code];
+        const live = observed && observed.tradingDate === intraday?.date ? observed : undefined;
+        const change = live ? live.price / live.previousClose - 1 : row.change;
         return <tr key={row.code}>
           <th scope="row"><a className="quote-name" href={`#/stock/${row.code}`}><strong>{row.name}</strong><span>{row.code.toUpperCase()}</span></a></th>
-          <td>{number(row.price)}</td><td className={direction(row.change)}>{percent(row.change, true)}</td>
+          <td>{number(live?.price ?? row.price)}
+            {intraday && (live ? <time className="quote-observed-at" dateTime={`${live.tradingDate}T${live.time}+08:00`}>{live.time}</time>
+              : <span className="quote-observed-at"><time dateTime={intraday.snapshotDate} title={intraday.snapshotDate}>{intraday.snapshotDate.slice(5)}</time> 收盘</span>)}</td>
+          <td className={direction(change)}>{percent(change, true)}</td>
           {returns && [row.returns.d5, row.returns.d20, row.returns.d60, row.returns.ytd].map((value, index) =>
             <td className={direction(value)} key={index}>{percent(value, true)}</td>)}
           <td>{cny(row.amount)}</td><td>{number(row.volumeRatio)}{row.volumeRatio != null && '×'}</td>
