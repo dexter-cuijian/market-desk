@@ -1,7 +1,9 @@
 import { ArrowLeft, ArrowUpRight, Bookmark } from 'lucide-react'
+import { IntradayTrend } from '../charts/IntradayTrend'
 import { KlineChart } from '../charts/KlineChart'
 import { DataError, EmptyState, Loading, SectionHeading } from '../components/ui'
 import { useStock } from '../data/client'
+import { getIntradaySession, useLiveQuotes, useStockIntraday } from '../data/intraday'
 import type { MarketOverview, Quote, StockDetail, Value } from '../data/types'
 import { chinaDateTime, cny, direction, number, percent } from '../utils/format'
 import '../charts/charts.css'
@@ -23,35 +25,48 @@ function Metrics({ metrics }: { metrics: Metric[] }) {
   </dl>
 }
 
-function StockQuote({ quote, code, watched, toggleWatch }: {
-  quote?: Quote
+function StockQuote({ quote, code, watched, toggleWatch, snapshotDate }: {
+  quote: Quote
   code: string
   watched: boolean
   toggleWatch?: (code: string) => void
+  snapshotDate?: string
 }) {
+  const quotes = useLiveQuotes(snapshotDate ? [code] : [])
+  const observed = quotes.data?.[code]
+  const live = observed?.tradingDate === getIntradaySession(quotes.now).date ? observed : undefined
+  const change = live ? live.price / live.previousClose - 1 : quote.change
   return (
     <section className="panel stock-quote-panel">
       <div className="stock-quote-row">
         <div>
           <div className="stock-reference">
-            <span>{quote?.code ?? code}</span>
-            {quote?.market && <span>{quote.market}</span>}
-            {quote?.industry && <span>{quote.industry}</span>}
+            <span>{quote.code}</span>
+            {quote.market && <span>{quote.market}</span>}
+            {quote.industry && <span>{quote.industry}</span>}
           </div>
-          <h1>{quote?.name ?? code}</h1>
-          {quote && <div className="stock-quote-price">
-            <strong>{number(quote.price)}</strong>
-            <span className={direction(quote.change)}>{percent(quote.change, true)}</span>
-          </div>}
+          <h1>{quote.name}</h1>
+          <div className="stock-quote-price">
+            <strong>{number(live?.price ?? quote.price)}</strong>
+            <span className={direction(change)}>{percent(change, true)}</span>
+          </div>
+          {snapshotDate && <p className="stock-quote-time muted">{live ? <>
+            报价时间 <time dateTime={`${live.tradingDate}T${live.time}+08:00`}>{live.tradingDate} {live.time}</time>（北京时间） · 腾讯证券
+          </> : <><time dateTime={snapshotDate}>{snapshotDate}</time> 收盘报价</>}</p>}
         </div>
-        {toggleWatch && quote && (
+        {toggleWatch && (
           <button className="button stock-bookmark" type="button" aria-pressed={watched} onClick={() => toggleWatch(code)}>
             <Bookmark size={17} fill={watched ? 'currentColor' : 'none'} aria-hidden="true" />
             {watched ? '已加入自选' : '加入自选'}
           </button>
         )}
       </div>
-      {quote && <Metrics metrics={[
+      {quotes.error && <div className="quote-update-status stock-quote-status">
+        <span role="status">{quotes.error}</span>
+        <button className="text-link" type="button" onClick={quotes.retry}>刷新行情</button>
+      </div>}
+      {live && <p className="stock-metrics-note muted">成交额等指标为 {snapshotDate} 收盘数据</p>}
+      <Metrics metrics={[
         { label: '成交额', value: cny(quote.amount) },
         { label: '换手率', value: percent(quote.turnover) },
         { label: '量比', value: quote.volumeRatio == null ? '—' : `${number(quote.volumeRatio)} 倍` },
@@ -60,9 +75,31 @@ function StockQuote({ quote, code, watched, toggleWatch }: {
         { label: '近 20 日', value: percent(quote.returns.d20, true), tone: direction(quote.returns.d20) },
         { label: '近 60 日', value: percent(quote.returns.d60, true), tone: direction(quote.returns.d60) },
         { label: '年初至今', value: percent(quote.returns.ytd, true), tone: direction(quote.returns.ytd) },
-      ]} />}
+      ]} />
     </section>
   )
+}
+
+function StockIntradayChart({ code, name }: { code: string; name: string }) {
+  const intraday = useStockIntraday(code)
+  const { date } = getIntradaySession(intraday.now)
+  const series = intraday.data?.series?.tradingDate === date ? intraday.data.series : undefined
+  const last = series?.points.at(-1)
+  return <section className="panel stock-intraday" aria-label="当日分时走势">
+    <SectionHeading title="当日分时走势" meta="腾讯证券 · 分钟行情（北京时间）"
+      action={intraday.error && <button className="button" type="button" onClick={intraday.retry}>重试分时</button>} />
+    {intraday.error && <p role="status" className="quote-update-status">
+      {series ? '分时更新失败，显示最近可用走势。' : intraday.error}
+    </p>}
+    {series && last ? <>
+      <IntradayTrend points={series.points} tradingDate={series.tradingDate} previousClose={series.previousClose}
+        label={`${name} ${series.tradingDate} 当日分时走势，虚线为昨收参考价`} />
+      <div className="chart-caption">
+        <span>分时截至 <time dateTime={`${series.tradingDate}T${last.time}:00+08:00`}>{series.tradingDate} {last.time}</time></span>
+        <span>昨收参考 {number(series.previousClose)}</span>
+      </div>
+    </> : <EmptyState>{intraday.loading ? '正在读取当日分时…' : '暂无当日分时行情。'}</EmptyState>}
+  </section>
 }
 
 function Score({ label, value }: { label: string; value: Value }) {
@@ -167,7 +204,9 @@ export function StockPage({ code, market, watched = false, toggleWatch }: StockP
         <a href="#/"><ArrowLeft size={15} aria-hidden="true" /> 行情总览</a>
         {data && <span className="muted">{data.meta.tradingDate} · {data.meta.source}</span>}
       </div>
-      <StockQuote quote={data ?? snapshotQuote} code={code} watched={watched} toggleWatch={toggleWatch} />
+      <StockQuote quote={data ?? snapshotQuote} code={code} watched={watched} toggleWatch={toggleWatch}
+        snapshotDate={indexQuote ? undefined : data?.meta.tradingDate ?? market.meta.tradingDate} />
+      {!indexQuote && <StockIntradayChart code={code} name={snapshotQuote.name} />}
       {loading && <Loading label={indexQuote ? '正在读取指数数据' : '正在读取个股数据'} />}
       {error && <DataError error={error} retry={retry} />}
       {stale && data && <div className="notice notice--warning" role="status">

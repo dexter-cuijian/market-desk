@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseLiveQuotes, watchQuoteSymbols } from '../src/data/intraday.ts';
+import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseLiveQuotes, parseStockIntraday, watchQuoteSymbols } from '../src/data/intraday.ts';
 
 const symbols = ['sh000001', 'sz399001', 'sh000300'];
 const yesterday = { date: '20261202', prec: '3620', data: ['0930 3640 31 1.00', '1500 3660 50 2.00'] };
@@ -77,6 +77,28 @@ test('uses the latest actual session of each index independently', () => {
     assert.equal(snapshot.indices.sh000300.tradingDate, '2026-12-02');
     assert.equal(snapshot.indices.sh000001.tradingDate, time === '01:25' ? '2026-12-02' : '2026-12-03');
   }
+});
+
+test('individual stock charts use same-day minutes and the current quote reference', () => {
+  const symbol = 'bj920185';
+  const fields = quote(17.17, '20261203115959');
+  fields[4] = '16.87';
+  const payload = { code: 0, data: { [symbol]: { qt: { [symbol]: fields }, data: [yesterday, {
+    date: '20261203', prec: '16.71', data: ['0930 16.96 29', '1130 17.17 25376', '1300 17.20 25400'],
+  }] } } };
+  assert.deepEqual(parseStockIntraday(payload, symbol, new Date('2026-12-03T04:00:00Z')), {
+    tradingDate: '2026-12-03', previousClose: 16.87, points: [
+      { time: '09:30', price: 16.96, volume: 2900 },
+      { time: '11:30', price: 17.17, volume: 2534700 },
+    ],
+  });
+});
+
+test('individual stock charts never substitute an earlier session for today', () => {
+  const now = new Date('2026-12-03T01:29:00Z');
+  const payload = { code: 0, data: { sh600519: { data: [yesterday, today] } } };
+  assert.equal(parseStockIntraday(payload, 'sh600519', now), null);
+  assert.throws(() => parseStockIntraday(payload, 'sz300750', now), /未收到个股分时数据/);
 });
 
 test('minute curve and the index quote keep their own timestamps and prices', () => {

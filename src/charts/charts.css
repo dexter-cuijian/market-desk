@@ -101,6 +101,17 @@
   font-weight: 630;
 }
 
+.stock-quote-time,
+.stock-metrics-note {
+  margin-top: 8px;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-quote-status {
+  padding: 6px 0 0;
+}
+
 .stock-metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

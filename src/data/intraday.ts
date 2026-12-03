@@ -126,45 +126,69 @@ function parseSeries(rows: unknown[], tradingDate: string, previousClose: number
   return lastLots > 0 ? { tradingDate, previousClose, points } : null;
 }
 
+function minutePayload(payload: unknown, symbol: string) {
+  const response = record(payload);
+  return response?.code === 0 ? record(record(response.data)?.[symbol]) : undefined;
+}
+
+function latestIntradaySeries(days: unknown[], clock: ReturnType<typeof getIntradaySession>, todayOnly: boolean) {
+  let latest: IntradaySeries | undefined;
+  for (const raw of days) {
+    const day = record(raw);
+    if (typeof day?.date !== 'string' || !/^\d{8}$/.test(day.date) || !Array.isArray(day.data)) continue;
+    const date = day.date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    if (date > clock.date || (todayOnly && date !== clock.date) || date <= (latest?.tradingDate ?? '')) continue;
+    const previousClose = positive(day.prec);
+    if (previousClose === null) continue;
+    const series = parseSeries(day.data, date, previousClose, date === clock.date ? clock.time : '15:00');
+    if (series) latest = series;
+  }
+  return latest;
+}
+
+export function parseStockIntraday(payload: unknown, symbol: string, now: Date) {
+  const data = minutePayload(payload, symbol);
+  if (!Array.isArray(data?.data)) throw new Error('未收到个股分时数据。');
+  const series = latestIntradaySeries(data.data, getIntradaySession(now), true);
+  if (!series) return null;
+  const quote = parseQuote(record(data.qt)?.[symbol], now);
+  return quote?.tradingDate === series.tradingDate ? { ...series, previousClose: quote.previousClose } : series;
+}
+
 export function buildIntradaySnapshot(payloads: Record<string, unknown>, now: Date): IntradaySnapshot {
   const clock = getIntradaySession(now);
   const indices: IntradaySnapshot['indices'] = {};
   const quotes: IntradaySnapshot['quotes'] = {};
   for (const code of indexCodes) {
-    const response = record(payloads[code]);
-    if (response?.code !== 0) continue;
-    const symbol = record(record(response.data)?.[code]);
+    const symbol = minutePayload(payloads[code], code);
     const quote = parseQuote(record(symbol?.qt)?.[code], now);
     if (quote) quotes[code] = quote;
-    const days = symbol?.data;
-    if (!Array.isArray(days)) continue;
-    for (const raw of days) {
-      const day = record(raw);
-      if (typeof day?.date !== 'string' || !/^\d{8}$/.test(day.date) || !Array.isArray(day.data)) continue;
-      const date = day.date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-      if (date > clock.date || date <= (indices[code]?.tradingDate ?? '')) continue;
-      const previousClose = positive(day.prec);
-      if (previousClose === null) continue;
-      const series = parseSeries(day.data, date, previousClose, date === clock.date ? clock.time : '15:00');
-      if (series) indices[code] = series;
-    }
+    const series = Array.isArray(symbol?.data) ? latestIntradaySeries(symbol.data, clock, false) : undefined;
+    if (series) indices[code] = series;
   }
   if (!Object.keys(indices).length && !Object.keys(quotes).length) throw new Error('暂未获取到指数分时数据。');
   return { generatedAt: now.toISOString(), source: '腾讯证券', indices, quotes };
 }
 
-async function loadIntraday(signal: AbortSignal) {
+async function fetchIntradayDay(code: string, signal: AbortSignal): Promise<unknown> {
   const stamp = Math.floor(Date.now() / chartPollMs);
-  const responses = await Promise.allSettled(indexCodes.map(async code => {
-    const response = await fetch(`${tencentDay}?code=${code}&_=${stamp}`, { cache: 'no-store', credentials: 'omit', signal });
-    if (!response.ok) return null;
-    return await response.json();
-  }));
+  const response = await fetch(`${tencentDay}?code=${code}&_=${stamp}`, { cache: 'no-store', credentials: 'omit', signal });
+  if (!response.ok) throw new Error('分时接口暂不可用。');
+  return response.json();
+}
+
+async function loadIntraday(signal: AbortSignal) {
+  const responses = await Promise.allSettled(indexCodes.map(code => fetchIntradayDay(code, signal)));
   const payloads: Record<string, unknown> = {};
   responses.forEach((response, index) => {
     if (response.status === 'fulfilled') payloads[indexCodes[index]] = response.value;
   });
   return buildIntradaySnapshot(payloads, new Date());
+}
+
+async function loadStockIntraday(symbol: string, signal: AbortSignal) {
+  const payload = await fetchIntradayDay(symbol, signal);
+  return { series: parseStockIntraday(payload, symbol, new Date()) };
 }
 
 async function loadLiveQuotes(symbols: string, signal: AbortSignal) {
@@ -179,21 +203,26 @@ async function loadLiveQuotes(symbols: string, signal: AbortSignal) {
   return quotes;
 }
 
+function mergeIntradaySeries(previous: IntradaySeries | null | undefined, next: IntradaySeries): IntradaySeries {
+  const end = next.points.at(-1);
+  const last = previous?.points.at(-1);
+  if (previous && (next.tradingDate < previous.tradingDate ||
+      (next.tradingDate === previous.tradingDate && end && last && end.time < last.time))) return previous;
+  return next;
+}
+
 export function mergeIntradaySnapshots(previous: IntradaySnapshot | null, next: IntradaySnapshot): IntradaySnapshot {
   if (!previous) return next;
   const indices = { ...previous.indices };
   for (const code of indexCodes) {
     const incoming = next.indices[code];
-    const current = indices[code];
-    if (!incoming) continue;
-    const end = incoming.points.at(-1);
-    const last = current?.points.at(-1);
-    if (!end) continue;
-    if (current && (incoming.tradingDate < current.tradingDate ||
-        (incoming.tradingDate === current.tradingDate && last && end.time < last.time))) continue;
-    indices[code] = incoming;
+    if (incoming?.points.length) indices[code] = mergeIntradaySeries(indices[code], incoming);
   }
   return { ...next, indices, quotes: mergeIntradayQuotes(previous.quotes, next.quotes) };
+}
+
+function mergeStockIntraday(previous: { series: IntradaySeries | null } | null, next: { series: IntradaySeries | null }) {
+  return { series: next.series ? mergeIntradaySeries(previous?.series, next.series) : previous?.series ?? null };
 }
 
 function mergeIntradayQuotes(previous: IntradayQuotes | null, next: IntradayQuotes): IntradayQuotes {
@@ -278,6 +307,12 @@ function useMarketPolling<T>(
 
 export function useIntraday() {
   return useMarketPolling(loadIntraday, mergeIntradaySnapshots, '分时数据获取失败，请稍后重试。', chartPollMs);
+}
+
+export function useStockIntraday(code: string) {
+  const [symbol] = watchQuoteSymbols([code]);
+  const load = useMemo(() => symbol ? (signal: AbortSignal) => loadStockIntraday(symbol, signal) : null, [symbol]);
+  return useMarketPolling(load, mergeStockIntraday, '个股分时更新失败。', chartPollMs);
 }
 
 export function useLiveQuotes(codes: readonly string[], { includeIndices = false } = {}) {
