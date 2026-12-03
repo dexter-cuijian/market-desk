@@ -56,6 +56,9 @@ INDICES = (
     (BENCHMARK, "沪深300", "指数", None, 3950, 18_500_000_000, None, None, None),
 )
 STOCK_BY_CODE = {entry[0]: entry for entry in STOCKS}
+LIVE_ONLY_STOCKS = {
+    "002148": ("002148", "北纬科技", "深市主板", "软件和信息技术服务业", None, None, None, None, None),
+}
 
 
 def utc_now():
@@ -65,6 +68,8 @@ def utc_now():
 def security_identity(code):
     if code in STOCK_BY_CODE:
         return STOCK_BY_CODE[code]
+    if code in LIVE_ONLY_STOCKS:
+        return LIVE_ONLY_STOCKS[code]
     if code.startswith(("688", "689")):
         market = "科创板"
     elif code.startswith("30"):
@@ -714,6 +719,8 @@ def main(argv=None):
     parser.add_argument("--codes", help="comma-delimited A-share ticker list, for example 600519,000001")
     args = parser.parse_args(argv)
     codes = list(STOCK_BY_CODE)
+    if args.mode == "live":
+        codes.extend(LIVE_ONLY_STOCKS)
     if args.codes is not None:
         codes = list(dict.fromkeys(code.strip() for code in args.codes.split(",")))
         if any(not re.fullmatch(r"[0-9]{6}", code) for code in codes):
