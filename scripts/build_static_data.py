@@ -405,6 +405,8 @@ def market_totals(provider, trading_day, prior_day, spot, previous):
 
 def live_market(provider, trading_day, prior_day, spot, previous, same_session):
     compact = trading_day.replace("-", "")
+    same_day = (previous if previous and previous["meta"]["mode"] == "live"
+                and previous["meta"]["tradingDate"] == trading_day else {})
     breadth = market_breadth(spot)
     activity_rows = provider.optional("乐咕乐股市场宽度", "stock_market_activity_legu")
     activity = {row["item"]: row["value"] for row in activity_rows or []}
@@ -421,31 +423,37 @@ def live_market(provider, trading_day, prior_day, spot, previous, same_session):
         if key not in breadth:
             rows = provider.optional(label, endpoint, allow_empty=True, date=compact)
             breadth[key] = len(rows) if rows is not None else None
-    if (previous and previous["meta"]["mode"] == "live"
-            and previous["meta"]["tradingDate"] == trading_day):
-        previous_breadth = previous.get("breadth", {})
-        for key, value in breadth.items():
-            fallback = number(previous_breadth.get(key))
-            if value is None and fallback is not None and fallback >= 0:
-                breadth[key] = round(fallback)
+    previous_breadth = same_day.get("breadth", {})
+    for key, value in breadth.items():
+        fallback = number(previous_breadth.get(key))
+        if value is None and fallback is not None and fallback >= 0:
+            breadth[key] = round(fallback)
     if breadth["up"] is None:
         provider.warnings.append("缺少同日市场涨跌家数")
     totals = market_totals(provider, trading_day, prior_day, spot, previous)
 
     sectors = []
+    sector_source = None
     if same_session:
-        candidates = provider.optional("行业涨跌榜", "stock_board_industry_name_em", limit=12)
-        if not candidates:
-            candidates = provider.optional("备用行业涨跌榜", "stock_sector_spot", indicator="新浪行业")
-        for row in candidates or []:
-            name = row.get("板块名称") or row.get("板块")
-            if isinstance(name, str):
-                sectors.append({
-                    "name": name,
-                    "change": percent(row.get("涨跌幅")),
-                    "amount": number(row.get("成交额") or row.get("总成交额")),
-                })
-        sectors = sorted(sectors, key=lambda row: (row["change"] is not None, row["change"] or 0), reverse=True)
+        for source, endpoint, params in (
+            ("东方财富行业板块", "stock_board_industry_name_em", {"limit": 12}),
+            ("新浪财经行业板块", "stock_sector_spot", {"indicator": "新浪行业"}),
+        ):
+            candidates = provider.optional(source, endpoint, **params)
+            for row in candidates or []:
+                name = row.get("板块名称") or row.get("板块")
+                change = percent(row.get("涨跌幅"))
+                if isinstance(name, str) and name.strip() and change is not None:
+                    amount = number(row.get("成交额", row.get("总成交额")))
+                    sectors.append({"name": name, "change": change, "amount": amount})
+            if sectors:
+                sector_source = source
+                break
+    if not sectors:
+        sectors = [row for row in same_day.get("sectors", []) if number(row.get("change")) is not None]
+        sector_source = same_day.get("sectorSource") if sectors else None
+    if not sectors:
+        provider.warnings.append("缺少同日行业涨跌榜")
     sentiment = None
     if all(breadth[key] is not None for key in ("up", "down", "flat")):
         up = breadth["up"] / max(1, breadth["up"] + breadth["down"] + breadth["flat"])
@@ -455,7 +463,8 @@ def live_market(provider, trading_day, prior_day, spot, previous, same_session):
         **totals,
         "northbound": None,
         "sentiment": sentiment,
-        "sectors": sectors,
+        "sectors": sorted(sectors, key=lambda row: row["change"], reverse=True),
+        **({"sectorSource": sector_source} if sector_source else {}),
     }
 
 
@@ -539,9 +548,8 @@ def live_snapshots(identities, provider, previous):
         if 10 <= len(str(row.get("最新公告日期") or "")) and str(row["最新公告日期"])[:10] <= trading_day
     ], "股票代码")
     market = live_market(provider, trading_day, prior_day, stock_spot, previous, same_session)
-    if old_live and trading_day == previous["meta"]["tradingDate"]:
-        if previous.get("sectors") and not market["sectors"]:
-            raise SourceError("同一交易日的行业行情暂缺，已保留上次行情")
+    previous_stocks = (data_by_code(previous.get("stocks"), "code")
+                       if old_live and trading_day == previous["meta"]["tradingDate"] else {})
 
     snapshots = {
         identity[0]: stock_payload(identity, histories[identity[0]])
@@ -579,6 +587,12 @@ def live_snapshots(identities, provider, previous):
             "growth": percent(report.get("净利润-同比增长")),
             "dividendYield": dividend_yield(dividends, stock_day, latest["close"]),
         }
+        previous_quote = previous_stocks.get(code, {})
+        previous_price = number(previous_quote.get("price"))
+        if stock_day == day and previous_price is not None and abs(previous_price - latest["close"]) < .011:
+            for key in ("pe", "pb", "marketCap", "growth", "netFlow"):
+                if fields[key] is None:
+                    fields[key] = number(previous_quote.get(key))
         raw_news = provider.optional(f"{code} 新闻", "stock_news_em", limit=6, allow_empty=True, symbol=code)
         snapshots[code] = stock_payload(identity, candles, fields, news_items(raw_news, trading_day))
     return trading_day, snapshots, market

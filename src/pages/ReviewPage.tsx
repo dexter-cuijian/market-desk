@@ -76,6 +76,9 @@ export function ReviewPage({ market, watchlist }: { market: MarketOverview; watc
   const leaders = market.sectors.filter((sector) => sector.change != null).slice().sort((a, b) => b.change! - a.change!);
   const positive = leaders.filter((item) => item.change! > 0).slice(0, 5);
   const negative = leaders.filter((item) => item.change! < 0).slice(-5).reverse();
+  const sectorCaption = [`${market.meta.tradingDate} 收盘`, market.sectorSource,
+    [...positive, ...negative].some(sector => sector.amount != null) ? '成交额以人民币计' : undefined,
+  ].filter(Boolean).join(' · ');
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -136,12 +139,12 @@ export function ReviewPage({ market, watchlist }: { market: MarketOverview; watc
           </div>
         </section>
         <section className="panel" aria-labelledby="review-sectors">
-          <div className="panel-header"><div><h2 id="review-sectors">板块强弱</h2><p className="research-caption">按板块当日涨跌幅排名 · 成交额以人民币计</p></div></div>
+          <div className="panel-header"><div><h2 id="review-sectors">板块强弱</h2><p className="research-caption">{sectorCaption}</p></div></div>
           {positive.length || negative.length ? <div className="research-body">
             {([['领涨板块', positive], ['领跌板块', negative]] as const).map(([label, rows]) => <div key={label}>
               <h3>{label}</h3>
               <ul className="research-list">{rows.map((sector) => (
-                <li key={sector.name}><strong>{sector.name}</strong><span className="research-caption">{amount(sector.amount)}</span><span className={polarity(sector.change)}>{pct(sector.change)}</span></li>
+                <li key={sector.name}><strong>{sector.name}</strong>{sector.amount != null && <span className="research-caption">{amount(sector.amount)}</span>}<span className={polarity(sector.change)}>{pct(sector.change)}</span></li>
               ))}</ul>
               {!rows.length && <p className="research-caption">本期没有对应板块。</p>}
             </div>)}

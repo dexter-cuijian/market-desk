@@ -151,6 +151,63 @@ class StaticDataTests(unittest.TestCase):
         other_day = live_market(provider, "2026-12-03", "2026-12-02", {}, previous, same_session=False)
         self.assertIsNone(other_day["breadth"]["up"])
 
+    def test_industry_ranking_keeps_only_valid_same_day_data(self):
+        previous = {
+            "meta": {"mode": "live", "tradingDate": "2026-12-02"},
+            "sectors": [{"name": "电子信息", "change": .0385, "amount": 47_158_276_253}],
+            "sectorSource": "新浪财经行业板块",
+        }
+
+        def day_data(label, endpoint, **params):
+            if endpoint == "stock_board_industry_name_em":
+                return [{"板块名称": "无行情", "涨跌幅": "—"}]
+            return None
+
+        provider = SimpleNamespace(optional=day_data, warnings=[])
+        saved = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=True)
+        self.assertEqual(saved["sectors"], previous["sectors"])
+        self.assertEqual(saved["sectorSource"], "新浪财经行业板块")
+
+        intraday = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=False)
+        self.assertEqual(intraday["sectors"], previous["sectors"])
+        self.assertEqual(intraday["sectorSource"], previous["sectorSource"])
+
+        unavailable = live_market(provider, "2026-12-03", "2026-12-02", {}, previous, same_session=False)
+        self.assertEqual(unavailable["sectors"], [])
+        self.assertIn("缺少同日行业涨跌榜", provider.warnings)
+
+    def test_live_rebuild_recovers_same_date_stock_fields_without_overwriting_fresh_values(self):
+        def history(symbol, index=False, **params):
+            day = "2026-12-02" if symbol != "sz000001" else "2026-12-01"
+            earlier = "2026-12-01" if day == "2026-12-02" else "2026-11-30"
+            rows = [{"date": day, "open": 10, "close": 10, "low": 9, "high": 11,
+                     "volume": 1000, "amount": 10000} for day in (earlier, day)]
+            return {"raw": rows, "qfq": rows}
+
+        def day_data(label, endpoint, **params):
+            if endpoint == "stock_yjbb_em":
+                return [{"股票代码": "600519", "最新公告日期": "2026-10-30", "净利润-同比增长": 0}]
+            return None
+
+        saved = {"pe": 25, "pb": 0, "marketCap": 80_000, "growth": .12, "netFlow": -100}
+        previous = {"meta": {"mode": "live", "tradingDate": "2026-12-02"}, "stocks": [
+            {"code": "600519", "price": 10, **saved},
+            {"code": "300750", "price": 10.05, **saved},
+            {"code": "000001", "price": 10, **saved},
+        ]}
+        provider = SimpleNamespace(end=date(2026, 12, 2), now=datetime(2026, 12, 3, 9, 31),
+                                   history=history, optional=day_data, warnings=[])
+        identities = [identity for identity in STOCKS if identity[0] in ("600519", "300750", "000001")]
+        _, snapshots, _ = live_snapshots(identities, provider, previous)
+        for output in snapshots["600519"]:
+            self.assertEqual({key: output[key] for key in saved}, {**saved, "growth": 0})
+        self.assertIsNone(snapshots["300750"][0]["pe"])
+        self.assertIsNone(snapshots["000001"][0]["pe"])
+
+        previous["meta"]["tradingDate"] = "2026-12-01"
+        _, snapshots, _ = live_snapshots(identities, provider, previous)
+        self.assertIsNone(snapshots["600519"][0]["pe"])
+
     def test_archived_close_flow_fills_missing_value_without_replacing_exact_value(self):
         def market_data(label, endpoint, **params):
             if endpoint == "archived_market_fund_flow":

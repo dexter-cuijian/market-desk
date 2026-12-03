@@ -50,7 +50,8 @@ function isMarket(value: unknown): value is MarketOverview {
     (totalsSources === undefined || (object(totalsSources) &&
       (totalsSources.turnover === undefined || text(totalsSources.turnover)) &&
       (totalsSources.netFlow === undefined || text(totalsSources.netFlow)))) &&
-    (value.sentiment === null || text(value.sentiment)) && Array.isArray(value.sectors) &&
+    (value.sentiment === null || text(value.sentiment)) &&
+    (value.sectorSource === undefined || text(value.sectorSource)) && Array.isArray(value.sectors) &&
     value.sectors.every(item => object(item) && text(item.name) && nullable(item.change) && nullable(item.amount)) &&
     Array.isArray(value.signals) && value.signals.every(item => object(item) && text(item.code) &&
       codePattern.test(item.code) && text(item.name) && text(item.label) &&
