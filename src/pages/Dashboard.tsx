@@ -5,7 +5,7 @@ import { TrendChart } from '../charts/TrendChart';
 import { EmptyState, SectionHeading } from '../components/ui';
 import { QuoteTable } from '../components/QuoteTable';
 import { useStock } from '../data/client';
-import { getIntradaySession, useIntraday, useWatchQuotes } from '../data/intraday';
+import { getIntradaySession, useDashboardQuotes, useIntraday } from '../data/intraday';
 import type { MarketOverview } from '../data/types';
 import { cny, direction, number, percent } from '../utils/format';
 import './dashboard.css';
@@ -43,7 +43,10 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const index = market.indices.find(quote => quote.code === indexCode) ?? market.indices[0];
   const trend = useStock(index?.code ?? '', market.meta.snapshotId);
   const intraday = useIntraday();
-  const session = getIntradaySession(intraday.now);
+  const byCode = new Map(market.stocks.map(stock => [stock.code, stock]));
+  const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []).slice(0, 6);
+  const quotes = useDashboardQuotes(watched.map(quote => quote.code));
+  const session = getIntradaySession(quotes.now);
   const source = intraday.data?.source ?? '腾讯证券';
   const sessionSeries = index && intraday.data?.indices[index.code];
   const observedDate = sessionSeries?.tradingDate;
@@ -58,7 +61,10 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const indexReadouts = market.indices.map(quote => {
     const series = intraday.data?.indices[quote.code];
     const latestMinute = series?.tradingDate === session.date ? series.points.at(-1) : undefined;
-    const liveQuote = intraday.data?.quotes[quote.code];
+    const batchQuote = quotes.data?.[quote.code];
+    const minuteQuote = intraday.data?.quotes[quote.code];
+    const liveQuote = batchQuote?.tradingDate === session.date &&
+      (minuteQuote?.tradingDate !== session.date || batchQuote.time >= minuteQuote.time) ? batchQuote : minuteQuote;
     const spot = liveQuote?.tradingDate === session.date &&
       (!latestMinute || liveQuote.time.slice(0, 5) >= latestMinute.time) ? liveQuote : undefined;
     const point = spot ?? latestMinute;
@@ -75,10 +81,10 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const liveCount = indexReadouts.filter(({ point }) => point).length;
   const hasCloseFallback = liveCount < indexReadouts.length;
   const hasDelay = indexReadouts.some(({ delayed }) => delayed);
-  const indexNote = intraday.error ? (liveCount ? '获取失败，保留已获取行情' : '获取失败，显示收盘快照')
-    : intraday.loading ? '正在读取行情…'
+  const indexNote = quotes.error ? (liveCount ? '实时行情更新失败，显示最近可用行情' : '获取失败，显示收盘快照')
+    : quotes.loading && !liveCount ? '正在读取行情…'
       : hasCloseFallback ? (liveCount ? '部分指数显示收盘快照' : '暂无今日行情') : null;
-  const showRefresh = !intraday.loading && (intraday.error || hasDelay || behind || (session.state === 'trading' && hasCloseFallback));
+  const showRefresh = !quotes.loading && (quotes.error || intraday.error || hasDelay || behind || (session.state === 'trading' && hasCloseFallback));
   const selected = indexReadouts.find(({ quote }) => quote.code === index?.code);
   const readoutDate = selected?.point ? session.date : observedDate;
   const readoutTime = selected?.point?.time ?? last?.time;
@@ -86,10 +92,6 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const readoutChange = selected?.point ? selected.change : last && sessionSeries ? last.price / sessionSeries.previousClose - 1 : null;
   const baseline = sessionSeries?.previousClose ?? selected?.spot?.previousClose;
   const closes = period !== 'intraday' ? trend.data?.candles.raw.slice(-period).map(point => ({ date: point.date, value: point.close })) ?? [] : [];
-  const byCode = new Map(market.stocks.map(stock => [stock.code, stock]));
-  const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []).slice(0, 6);
-  const watchQuotes = useWatchQuotes(watched.map(quote => quote.code));
-  const watchDate = getIntradaySession(watchQuotes.now).date;
   const { up, down, flat } = market.breadth;
   const width = (value: number | null) => up != null && down != null && flat != null && up + down + flat > 0 ?
     (value ?? 0) / (up + down + flat) * 100 : 0;
@@ -106,8 +108,8 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
     <section className="index-strip panel" aria-label="主要指数">
       <div className="dashboard-index-meta">
         <span><time dateTime={session.date}>{session.date}</time> · {source}行情（北京时间）</span>
-        {indexNote && <span className={intraday.error ? 'dashboard-intraday-warning' : undefined} role="status">{indexNote}</span>}
-        {showRefresh && <button type="button" className="text-link" onClick={intraday.retry}>刷新行情</button>}
+        {indexNote && <span className={quotes.error ? 'dashboard-intraday-warning' : undefined} role="status">{indexNote}</span>}
+        {showRefresh && <button type="button" className="text-link" onClick={() => { quotes.retry(); intraday.retry(); }}>刷新行情</button>}
       </div>
       {indexReadouts.map(({ quote, spot, point, price, change, delayed }) => {
         const DeltaIcon = change == null || change === 0 ? Minus : change > 0 ? ArrowUpRight : ArrowDownRight;
@@ -194,12 +196,12 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
     <div className="dashboard-bottom">
       <section className="panel">
         <SectionHeading title="自选股概览" meta={`腾讯证券报价（北京时间） · 成交额等指标为 ${market.meta.tradingDate} 收盘数据`} action={<a className="text-link" href="#/watchlist">查看自选 <ArrowRight size={15} /></a>} />
-        {watched.length && watchQuotes.error ? <div className="dashboard-watch-status">
+        {watched.length && quotes.error ? <div className="dashboard-watch-status">
           <span role="status">自选股报价更新失败</span>
-          <button type="button" className="text-link" onClick={watchQuotes.retry}>刷新行情</button>
+          <button type="button" className="text-link" onClick={quotes.retry}>刷新行情</button>
         </div> : null}
         {watched.length ? <QuoteTable rows={watched} watched={watchlist} toggleWatch={toggleWatch}
-          intraday={{ date: watchDate, snapshotDate: market.meta.tradingDate, quotes: watchQuotes.quotes }} />
+          intraday={{ date: session.date, snapshotDate: market.meta.tradingDate, quotes: quotes.data ?? {} }} />
           : <EmptyState action={<a className="button" href="#/watchlist">管理自选</a>}>自选股为空，或当前快照没有自选股的报价。</EmptyState>}
       </section>
       <section className="panel signals-panel">

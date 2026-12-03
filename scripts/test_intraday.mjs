@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseWatchQuotes, watchQuoteSymbols } from '../src/data/intraday.ts';
+import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseDashboardQuotes, watchQuoteSymbols } from '../src/data/intraday.ts';
 
 const symbols = ['sh000001', 'sz399001', 'sh000300'];
 const yesterday = { date: '20261202', prec: '3620', data: ['0930 3640 31 1.00', '1500 3660 50 2.00'] };
@@ -26,7 +26,7 @@ test('maps unique watched A shares to the correct provider exchange', () => {
   ]), ['sh600519', 'sz300750', 'sz000001', 'bj920185']);
 });
 
-test('reads price, previous close and exchange time only for requested valid watch quotes', () => {
+test('keeps index and stock quotes separate and rejects malformed or unrequested records', () => {
   function line(symbol, code, price, previousClose, timestamp) {
     const fields = quote(price, timestamp);
     fields[2] = code;
@@ -34,16 +34,20 @@ test('reads price, previous close and exchange time only for requested valid wat
     return `v_${symbol}="${fields.join('~')}";`;
   }
   const body = [
+    line('sh000001', '000001', 3670.1, 3660, '20261203100102'),
+    line('sz000001', '000001', 12.1, 12.02, '20261203100104'),
     line('sh600519', '600519', 1474.96, 1481.78, '20261203100103'),
     line('bj920185', '920185', 17.21, 16.87, '20261203100105'),
     line('sz300750', '600036', 213.46, 212.8, '20261203100103'),
     line('sh600036', '600036', 41.8, 41.99, '20261203100703'),
     line('sh601318', '601318', 70, 69, '20261203100103'),
-    'v_sz000001="";',
+    'v_sz000858="";',
   ].join('\r\n');
-  const symbols = watchQuoteSymbols(['600519', '920185', '300750', '600036', '000001']);
-  const quotes = parseWatchQuotes(body, symbols, new Date('2026-12-03T02:01:10Z'));
+  const requested = [...symbols, ...watchQuoteSymbols(['600519', '920185', '300750', '600036', '000001', '000858'])];
+  const quotes = parseDashboardQuotes(body, requested, new Date('2026-12-03T02:01:10Z'));
   assert.deepEqual(quotes, {
+    sh000001: { tradingDate: '2026-12-03', time: '10:01:02', price: 3670.1, previousClose: 3660 },
+    '000001': { tradingDate: '2026-12-03', time: '10:01:04', price: 12.1, previousClose: 12.02 },
     600519: { tradingDate: '2026-12-03', time: '10:01:03', price: 1474.96, previousClose: 1481.78 },
     920185: { tradingDate: '2026-12-03', time: '10:01:05', price: 17.21, previousClose: 16.87 },
   });
