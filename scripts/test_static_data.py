@@ -131,6 +131,26 @@ class StaticDataTests(unittest.TestCase):
                 self.assertIsNone(market["turnoverChange"])
                 self.assertIsNone(market["netFlow"])
 
+    def test_missing_breadth_preserves_same_session_and_keeps_fresh_limit_counts(self):
+        previous = {
+            "meta": {"mode": "live", "tradingDate": "2026-12-02"},
+            "breadth": {"up": 3507, "down": 1540, "flat": 171, "limitUp": 87, "limitDown": 1},
+        }
+
+        def day_data(label, endpoint, **params):
+            if endpoint == "stock_zt_pool_em":
+                return [{}] * 85
+            if endpoint == "stock_zt_pool_dtgc_em":
+                return []
+            return None
+
+        provider = SimpleNamespace(optional=day_data, warnings=[])
+        market = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=False)
+        self.assertEqual(market["breadth"], {"up": 3507, "down": 1540, "flat": 171, "limitUp": 85, "limitDown": 0})
+        self.assertEqual(market["sentiment"], "多数上涨")
+        other_day = live_market(provider, "2026-12-03", "2026-12-02", {}, previous, same_session=False)
+        self.assertIsNone(other_day["breadth"]["up"])
+
     def test_archived_close_flow_fills_missing_value_without_replacing_exact_value(self):
         def market_data(label, endpoint, **params):
             if endpoint == "archived_market_fund_flow":

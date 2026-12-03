@@ -421,6 +421,13 @@ def live_market(provider, trading_day, prior_day, spot, previous, same_session):
         if key not in breadth:
             rows = provider.optional(label, endpoint, allow_empty=True, date=compact)
             breadth[key] = len(rows) if rows is not None else None
+    if (previous and previous["meta"]["mode"] == "live"
+            and previous["meta"]["tradingDate"] == trading_day):
+        previous_breadth = previous.get("breadth", {})
+        for key, value in breadth.items():
+            fallback = number(previous_breadth.get(key))
+            if value is None and fallback is not None and fallback >= 0:
+                breadth[key] = round(fallback)
     if breadth["up"] is None:
         provider.warnings.append("缺少同日市场涨跌家数")
     totals = market_totals(provider, trading_day, prior_day, spot, previous)
