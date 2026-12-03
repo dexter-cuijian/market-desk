@@ -89,7 +89,7 @@ export function watchQuoteSymbols(codes: readonly string[]): string[] {
   }))];
 }
 
-export function parseDashboardQuotes(body: string, symbols: readonly string[], now: Date): IntradayQuotes {
+export function parseLiveQuotes(body: string, symbols: readonly string[], now: Date): IntradayQuotes {
   const requested = new Set(symbols);
   const quotes: IntradayQuotes = {};
   // Tencent's batch endpoint returns GBK text. Parse the records without running the response as code.
@@ -167,14 +167,14 @@ async function loadIntraday(signal: AbortSignal) {
   return buildIntradaySnapshot(payloads, new Date());
 }
 
-async function loadDashboardQuotes(symbols: string, signal: AbortSignal) {
+async function loadLiveQuotes(symbols: string, signal: AbortSignal) {
   const stamp = Math.floor(Date.now() / quotePollMs);
   const response = await fetch(`${tencentQuotes}${symbols}?_=${stamp}`, {
     cache: 'no-store', credentials: 'omit', signal,
   });
   if (!response.ok) throw new Error('实时行情暂不可用。');
   const body = new TextDecoder('gbk').decode(await response.arrayBuffer());
-  const quotes = parseDashboardQuotes(body, symbols.split(','), new Date());
+  const quotes = parseLiveQuotes(body, symbols.split(','), new Date());
   if (!Object.keys(quotes).length) throw new Error('未收到实时行情。');
   return quotes;
 }
@@ -217,7 +217,7 @@ function pollDelay(now: Date, tradingPollMs: number) {
 }
 
 function useMarketPolling<T>(
-  load: (signal: AbortSignal) => Promise<T>,
+  load: ((signal: AbortSignal) => Promise<T>) | null,
   merge: (previous: T | null, next: T) => T,
   failureMessage: string,
   tradingPollMs: number,
@@ -228,6 +228,8 @@ function useMarketPolling<T>(
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    if (!load) return;
+    const loadData = load;
     let active = true;
     let controller: AbortController | undefined;
     let pollTimer = 0;
@@ -241,7 +243,7 @@ function useMarketPolling<T>(
       const timeout = window.setTimeout(() => request.abort(), 10_000);
       setResult(previous => ({ ...previous, loading: previous.data === null, now: new Date() }));
       try {
-        const data = await load(request.signal);
+        const data = await loadData(request.signal);
         if (!active) return;
         setResult(previous => ({
           data: merge(previous.data, data), error: null, loading: false, now: new Date(),
@@ -278,8 +280,8 @@ export function useIntraday() {
   return useMarketPolling(loadIntraday, mergeIntradaySnapshots, '分时数据获取失败，请稍后重试。', chartPollMs);
 }
 
-export function useDashboardQuotes(codes: readonly string[]) {
-  const symbols = [...indexCodes, ...watchQuoteSymbols(codes).sort()].join(',');
-  const load = useMemo(() => (signal: AbortSignal) => loadDashboardQuotes(symbols, signal), [symbols]);
+export function useLiveQuotes(codes: readonly string[], { includeIndices = false } = {}) {
+  const symbols = [...(includeIndices ? indexCodes : []), ...watchQuoteSymbols(codes).sort()].join(',');
+  const load = useMemo(() => symbols ? (signal: AbortSignal) => loadLiveQuotes(symbols, signal) : null, [symbols]);
   return useMarketPolling(load, mergeIntradayQuotes, '实时行情获取失败，请稍后重试。', quotePollMs);
 }

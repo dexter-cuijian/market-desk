@@ -153,6 +153,10 @@ svg { display: inline-block; flex-shrink: 0; vertical-align: middle; }
 .quote-name { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
 .quote-name:hover strong { color: var(--accent); }
 .quote-name span { color: var(--faint); font-size: 11px; font-weight: 500; }
+.quote-observed-at { display: block; margin-top: 2px; color: var(--faint); font-size: 11px; }
+.quote-update-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 0 16px 8px; color: var(--warning); font-size: 12px; }
+.quote-update-status button { padding: 3px 0; border: 0; background: transparent; }
+@media (max-width: 680px) { .quote-update-status button { min-height: 36px; } }
 .star-button { border: 0; background: transparent; color: var(--faint); }
 .star-button.is-watched { color: var(--accent); }
 .signal-list, .security-list { padding: 0; margin: 0; list-style: none; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseDashboardQuotes, watchQuoteSymbols } from '../src/data/intraday.ts';
+import { buildIntradaySnapshot, getIntradaySession, mergeIntradaySnapshots, parseLiveQuotes, watchQuoteSymbols } from '../src/data/intraday.ts';
 
 const symbols = ['sh000001', 'sz399001', 'sh000300'];
 const yesterday = { date: '20261202', prec: '3620', data: ['0930 3640 31 1.00', '1500 3660 50 2.00'] };
@@ -44,7 +44,7 @@ test('keeps index and stock quotes separate and rejects malformed or unrequested
     'v_sz000858="";',
   ].join('\r\n');
   const requested = [...symbols, ...watchQuoteSymbols(['600519', '920185', '300750', '600036', '000001', '000858'])];
-  const quotes = parseDashboardQuotes(body, requested, new Date('2026-12-03T02:01:10Z'));
+  const quotes = parseLiveQuotes(body, requested, new Date('2026-12-03T02:01:10Z'));
   assert.deepEqual(quotes, {
     sh000001: { tradingDate: '2026-12-03', time: '10:01:02', price: 3670.1, previousClose: 3660 },
     '000001': { tradingDate: '2026-12-03', time: '10:01:04', price: 12.1, previousClose: 12.02 },

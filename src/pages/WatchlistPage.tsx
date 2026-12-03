@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { matchQuotes } from '../components/StockSearch';
 import { QuoteTable } from '../components/QuoteTable';
 import { EmptyState, SectionHeading } from '../components/ui';
+import { getIntradaySession, useLiveQuotes } from '../data/intraday';
 import type { MarketOverview } from '../data/types';
 import { number, percent, direction } from '../utils/format';
 
@@ -12,6 +13,9 @@ export function WatchlistPage({ market, watchlist, toggleWatch }: {
   const [search, setSearch] = useState('');
   const byCode = useMemo(() => new Map(market.stocks.map(stock => [stock.code, stock])), [market.stocks]);
   const list = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []);
+  const quotes = useLiveQuotes(list.map(stock => stock.code));
+  const { date } = getIntradaySession(quotes.now);
+  const quoteError = list.length > 0 && quotes.error;
   const unavailable = watchlist.filter(code => !byCode.has(code));
   const found = matchQuotes(market.stocks, search);
 
@@ -20,15 +24,20 @@ export function WatchlistPage({ market, watchlist, toggleWatch }: {
       <a className="button" href="#/screener"><ListFilter size={16} /> 打开选股筛选</a>
     </header>
     <section className="panel">
-      <SectionHeading title="我的自选" meta={`${watchlist.length} 只证券 · ${market.meta.tradingDate} 收盘`} />
-      {list.length ? <QuoteTable rows={list} watched={watchlist} toggleWatch={toggleWatch} returns /> :
+      <SectionHeading title="我的自选" meta={`${watchlist.length} 只证券 · 腾讯证券报价（北京时间） · 多周期收益等指标为 ${market.meta.tradingDate} 收盘数据`} />
+      {quoteError && <div className="quote-update-status">
+        <span role="status">自选股报价更新失败</span>
+        <button type="button" className="text-link" onClick={quotes.retry}>刷新行情</button>
+      </div>}
+      {list.length ? <QuoteTable rows={list} watched={watchlist} toggleWatch={toggleWatch} returns
+        intraday={{ date, snapshotDate: market.meta.tradingDate, quotes: quotes.data ?? {} }} /> :
         <EmptyState>当前自选列表没有可展示的报价。可从下方搜索并添加证券。</EmptyState>}
       {!!unavailable.length && <div className="unavailable-list"><p className="muted">以下自选代码暂未纳入快照</p>
         {unavailable.map(code => <button className="button" key={code} onClick={() => toggleWatch(code)}>移除 {code.toUpperCase()}</button>)}
       </div>}
     </section>
     <section className="panel">
-      <SectionHeading title="查找证券" meta={`当前快照覆盖 ${market.stocks.length} 只证券`} />
+      <SectionHeading title="查找证券" meta={`${market.meta.tradingDate} 收盘快照 · ${market.stocks.length} 只证券`} />
       <div className="panel-body watch-search">
         <label><Search size={17} aria-hidden="true" /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="输入代码、名称或行业" aria-label="查找可添加的证券" /></label>
       </div>

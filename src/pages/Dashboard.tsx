@@ -5,7 +5,7 @@ import { TrendChart } from '../charts/TrendChart';
 import { EmptyState, SectionHeading } from '../components/ui';
 import { QuoteTable } from '../components/QuoteTable';
 import { useStock } from '../data/client';
-import { getIntradaySession, useDashboardQuotes, useIntraday } from '../data/intraday';
+import { getIntradaySession, useIntraday, useLiveQuotes } from '../data/intraday';
 import type { MarketOverview } from '../data/types';
 import { cny, direction, number, percent } from '../utils/format';
 import './dashboard.css';
@@ -45,7 +45,7 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   const intraday = useIntraday();
   const byCode = new Map(market.stocks.map(stock => [stock.code, stock]));
   const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []).slice(0, 6);
-  const quotes = useDashboardQuotes(watched.map(quote => quote.code));
+  const quotes = useLiveQuotes(watched.map(quote => quote.code), { includeIndices: true });
   const session = getIntradaySession(quotes.now);
   const source = intraday.data?.source ?? '腾讯证券';
   const sessionSeries = index && intraday.data?.indices[index.code];
@@ -196,7 +196,7 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
     <div className="dashboard-bottom">
       <section className="panel">
         <SectionHeading title="自选股概览" meta={`腾讯证券报价（北京时间） · 成交额等指标为 ${market.meta.tradingDate} 收盘数据`} action={<a className="text-link" href="#/watchlist">查看自选 <ArrowRight size={15} /></a>} />
-        {watched.length && quotes.error ? <div className="dashboard-watch-status">
+        {watched.length && quotes.error ? <div className="quote-update-status">
           <span role="status">自选股报价更新失败</span>
           <button type="button" className="text-link" onClick={quotes.retry}>刷新行情</button>
         </div> : null}
