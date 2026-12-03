@@ -1,20 +1,52 @@
 import { ArrowDownRight, ArrowRight, ArrowUpRight, CalendarDays, Minus, Radio, Star } from 'lucide-react';
 import { useState } from 'react';
+import { IntradayTrend } from '../charts/IntradayTrend';
 import { TrendChart } from '../charts/TrendChart';
 import { EmptyState, SectionHeading } from '../components/ui';
 import { QuoteTable } from '../components/QuoteTable';
 import { useStock } from '../data/client';
+import { getIntradaySession, useIntraday } from '../data/intraday';
 import type { MarketOverview } from '../data/types';
 import { cny, direction, number, percent } from '../utils/format';
+import './dashboard.css';
+
+const dailyPeriods = [20, 60, 120] as const;
+const sessionLabels = {
+  closed: '周末休市',
+  premarket: '尚未开盘',
+  trading: '交易时段',
+  lunch: '午间休市',
+  'after-close': '收盘时段',
+};
+
+function tradingMinutes(time: string) {
+  const [hour, minute] = time.split(':').map(Number);
+  const minutes = Math.max(0, hour * 60 + minute - 570);
+  return Math.min(minutes, 120) + Math.max(0, Math.min(minutes - 210, 120));
+}
 
 export function Dashboard({ market, watchlist, toggleWatch }: {
   market: MarketOverview; watchlist: string[]; toggleWatch: (code: string) => void;
 }) {
   const [indexCode, setIndexCode] = useState(market.benchmark);
-  const [period, setPeriod] = useState(60);
+  const [period, setPeriod] = useState<'intraday' | (typeof dailyPeriods)[number]>('intraday');
   const index = market.indices.find(quote => quote.code === indexCode) ?? market.indices[0];
   const trend = useStock(index?.code ?? '', market.meta.snapshotId);
-  const closes = trend.data?.candles.raw.slice(-period).map(point => ({ date: point.date, value: point.close })) ?? [];
+  const intraday = useIntraday();
+  const session = getIntradaySession(intraday.now);
+  const observedDate = intraday.data?.tradingDate;
+  const sessionSeries = index && intraday.data?.indices[index.code];
+  const last = sessionSeries?.points.at(-1);
+  const change = last && sessionSeries ? last.price / sessionSeries.previousClose - 1 : null;
+  const behind = last && observedDate === session.date && tradingMinutes(session.time) - tradingMinutes(last.time) > 3;
+  const incompleteClose = last && observedDate === session.date && session.state === 'after-close' && last.time < '15:00' && session.time >= '15:03';
+  const intradayNote = intraday.error ? (last ? '获取失败，保留上次观测' : '行情获取失败')
+    : intraday.loading && !last ? '正在读取分时行情…'
+      : !last || observedDate !== session.date ? '暂无今日行情'
+        : behind || incompleteClose ? '行情有延迟'
+          : session.state === 'after-close' && last.time === '15:00' ? '已收盘'
+            : session.state === 'trading' ? '按分钟更新' : '已获取分时';
+  const closes = period !== 'intraday' ? trend.data?.candles.raw.slice(-period).map(point => ({ date: point.date, value: point.close })) ?? [] : [];
   const byCode = new Map(market.stocks.map(stock => [stock.code, stock]));
   const watched = watchlist.flatMap(code => byCode.has(code) ? [byCode.get(code)!] : []);
   const { up, down, flat } = market.breadth;
@@ -25,12 +57,12 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
   return <div className="page-stack dashboard">
     <header className="page-heading dashboard-heading">
       <div><div className="market-date"><CalendarDays size={14} aria-hidden="true" /> {market.meta.tradingDate} · 收盘快照</div>
-        <h1>市场总览</h1><p>主要指数、市场广度与自选股的收盘表现。</p>
+        <h1>市场总览</h1><p>查看主要指数分时，回顾市场广度和自选股收盘表现。</p>
       </div>
       <a className="button watch-shortcut" href="#/watchlist"><Star size={16} />打开自选股<ArrowRight size={15} /></a>
     </header>
 
-    <section className="index-strip panel" aria-label="主要指数">
+    <section className="index-strip panel" aria-label={`主要指数收盘快照 ${market.meta.tradingDate}`}>
       {market.indices.map(quote => {
         const DeltaIcon = quote.change == null || quote.change === 0 ? Minus : quote.change > 0 ? ArrowUpRight : ArrowDownRight;
         return <button type="button" key={quote.code} className={`index-tile ${index?.code === quote.code ? 'selected' : ''}`}
@@ -45,25 +77,50 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
 
     <div className="dashboard-mid">
       <section className="panel chart-panel">
-        <div className="panel-header chart-panel-header">
-          <div><h2>{index ? `${index.name}走势` : '指数走势'}</h2><p className="muted">日收盘点位{trend.stale && ' · 历史缓存'}</p></div>
-          <div className="segmented" aria-label="指数走势区间">
-            {[20, 60, 120].map(days => <button key={days} type="button" aria-pressed={period === days} onClick={() => setPeriod(days)}>{days} 日</button>)}
+        <div className="panel-header chart-panel-header dashboard-trend-header">
+          <div><h2>{index ? `${index.name}走势` : '指数走势'}</h2>
+            {period === 'intraday' ? <p className="muted" role="status">{sessionLabels[session.state]} · <span
+              className={intraday.error || behind || incompleteClose ? 'dashboard-intraday-warning' : undefined}>{intradayNote}</span></p>
+              : <p className="muted">日收盘点位{trend.stale && ' · 历史缓存'}</p>}
+          </div>
+          <div className="segmented dashboard-trend-range" role="group" aria-label="指数走势区间">
+            <button type="button" aria-pressed={period === 'intraday'} onClick={() => setPeriod('intraday')}>当日分时</button>
+            {dailyPeriods.map(days => <button key={days} type="button" aria-pressed={period === days} onClick={() => setPeriod(days)}>{days} 日</button>)}
           </div>
         </div>
         <div className="dashboard-chart">
-          {trend.loading ? <div className="chart-message" role="status">正在读取指数历史…</div>
-            : closes.length ? <TrendChart points={closes} height={249} label={`${index?.name ?? '指数'}日收盘走势`} />
-              : <div className="chart-message"><span>当前快照没有可用的指数历史。</span>
-                {trend.error && <button className="button" onClick={trend.retry}>重试</button>}</div>}
+          {period === 'intraday' ? (
+            index && sessionSeries && last && observedDate ? <>
+              <div className="dashboard-intraday-readout">
+                <span>{observedDate === session.date ? '最新点位' : '最近交易日点位'} <strong>{number(last.price)}</strong> <span className={direction(change)}>{percent(change, true)}</span></span>
+                <span className="dashboard-intraday-baseline">昨收 {number(sessionSeries.previousClose)}</span>
+                {intraday.error && <button type="button" className="text-link" onClick={intraday.retry}>重试分时</button>}
+              </div>
+              <IntradayTrend points={sessionSeries.points} tradingDate={observedDate} previousClose={sessionSeries.previousClose}
+                label={`${index.name} ${observedDate} 分时走势，虚线为昨收点位`} />
+            </> : <div className="chart-message dashboard-intraday-message">
+              <span>{!index ? '当前快照没有指数数据。' : intraday.loading ? '正在读取分时图…' : '当前没有可用的分时观测。'}</span>
+              {index && !intraday.loading && <div className="dashboard-intraday-actions">
+                {intraday.error && <button type="button" className="button" onClick={intraday.retry}>重试分时</button>}
+                <button type="button" className="button" onClick={() => setPeriod(60)}>查看 60 日走势</button>
+              </div>}
+            </div>
+          ) : trend.loading ? <div className="chart-message" role="status">正在读取指数历史…</div>
+              : closes.length ? <TrendChart points={closes} height={249} label={`${index?.name ?? '指数'}日收盘走势`} />
+                : <div className="chart-message"><span>当前快照没有可用的指数历史。</span>
+                  {trend.error && <button type="button" className="button" onClick={trend.retry}>重试</button>}</div>}
         </div>
-        <div className="chart-caption"><span>{closes[0]?.date ?? '—'} 至 {closes.at(-1)?.date ?? '—'}</span>
+        <div className="chart-caption dashboard-trend-caption">
+          {period === 'intraday' ? last && observedDate ?
+            <span>观测于 <time dateTime={`${observedDate}T${last.time}:00+08:00`}>{observedDate} {last.time}</time>（北京时间） · {intraday.data?.source}</span>
+            : <span><time dateTime={session.date}>{session.date}</time>（北京时间）</span>
+            : <span>{closes[0]?.date ?? '—'} 至 {closes.at(-1)?.date ?? '—'}</span>}
           {index && <a className="text-link" href={`#/stock/${index.code}`}>指数详情 <ArrowUpRight size={14} /></a>}
         </div>
       </section>
 
       <section className="panel breadth-panel">
-        <SectionHeading title="市场广度" meta={market.sentiment ?? '沪深市场收盘统计'} />
+        <SectionHeading title="市场广度" meta={`${market.meta.tradingDate} 收盘${market.sentiment ? ` · ${market.sentiment}` : ''}`} />
         <div className="breadth-content">
           <div className="breadth-bar" aria-hidden="true">
             <i style={{ width: `${width(up)}%` }} /><i style={{ width: `${width(flat)}%` }} /><i style={{ width: `${width(down)}%` }} />
@@ -75,9 +132,9 @@ export function Dashboard({ market, watchlist, toggleWatch }: {
           </div>
           <dl className="market-facts">
             <div><dt>涨停 / 跌停</dt><dd><span className={market.breadth.limitUp ? 'up' : undefined}>{number(market.breadth.limitUp, 0)}</span> / <span className={market.breadth.limitDown ? 'down' : undefined}>{number(market.breadth.limitDown, 0)}</span></dd></div>
-            <div><dt>成交额</dt><dd>{cny(market.turnover)}</dd></div>
+            <div><dt>沪深 A 股成交额</dt><dd title={market.totalsSources?.turnover}>{cny(market.turnover)}</dd></div>
             <div><dt>较上个交易日</dt><dd className={direction(market.turnoverChange)}>{percent(market.turnoverChange, true)}</dd></div>
-            <div><dt>{market.netFlow != null ? '主力资金净流入' : '北向资金净流入'}</dt><dd className={direction(funds)}>{cny(funds)}</dd></div>
+            <div><dt>{market.netFlow == null && market.northbound != null ? '北向资金净流入' : '主力资金净流入'}</dt><dd title={market.totalsSources?.netFlow} className={direction(funds)}>{cny(funds)}</dd></div>
           </dl>
           <a className="text-link breadth-link" href="#/review">查看市场复盘 <ArrowRight size={15} /></a>
         </div>
