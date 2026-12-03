@@ -81,6 +81,7 @@ export interface MarketOverview {
   turnoverChange: Value;
   northbound: Value;
   netFlow: Value;
+  totalsSources?: { turnover?: string; netFlow?: string };
   sentiment: string | null;
   sectors: { name: string; change: Value; amount: Value }[];
   signals: { code: string; name: string; label: string; tone: 'bullish' | 'bearish' | 'neutral' }[];

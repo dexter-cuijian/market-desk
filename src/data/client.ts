@@ -44,9 +44,12 @@ function isMarket(value: unknown): value is MarketOverview {
   if (!object(value) || !isMeta(value.meta) || !Array.isArray(value.indices) || !value.indices.every(isQuote) ||
       !Array.isArray(value.stocks) || !value.stocks.every(isQuote) || !text(value.benchmark) ||
       !codePattern.test(value.benchmark)) return false;
-  const { breadth } = value;
+  const { breadth, totalsSources } = value;
   return object(breadth) && ['up', 'down', 'flat', 'limitUp', 'limitDown'].every(key => nullable(breadth[key])) &&
     ['turnover', 'turnoverChange', 'northbound', 'netFlow'].every(key => nullable(value[key])) &&
+    (totalsSources === undefined || (object(totalsSources) &&
+      (totalsSources.turnover === undefined || text(totalsSources.turnover)) &&
+      (totalsSources.netFlow === undefined || text(totalsSources.netFlow)))) &&
     (value.sentiment === null || text(value.sentiment)) && Array.isArray(value.sectors) &&
     value.sectors.every(item => object(item) && text(item.name) && nullable(item.change) && nullable(item.amount)) &&
     Array.isArray(value.signals) && value.signals.every(item => object(item) && text(item.code) &&

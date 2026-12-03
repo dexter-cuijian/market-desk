@@ -77,6 +77,8 @@ export function SettingsPage({ market, status, stale, refresh }: {
       <div className="panel settings-panel">
         {market ? <dl className="settings-facts">
           <div><dt>数据源</dt><dd>{market.meta.source}</dd></div>
+          {market.totalsSources?.turnover && <div><dt>市场成交额来源</dt><dd>{market.totalsSources.turnover}</dd></div>}
+          {market.totalsSources?.netFlow && <div><dt>主力资金流来源</dt><dd>{market.totalsSources.netFlow}</dd></div>}
           <div><dt>快照交易日</dt><dd>{market.meta.tradingDate}</dd></div>
           <div><dt>快照生成时间（北京）</dt><dd>{chinaDateTime(market.meta.generatedAt)}</dd></div>
           <div><dt>当前读取状态</dt><dd>{stale ? '使用浏览器缓存' : market.meta.mode === 'demo' ? '合成演示数据' : market.meta.degraded ? '部分字段缺失' : '已载入静态快照'}</dd></div>

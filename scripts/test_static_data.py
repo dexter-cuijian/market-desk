@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from akshare_source import SourceError, candle_rows
-from build_static_data import INDICES, STOCKS, dividend_yield, live_snapshots, main, publish_snapshot, tencent_quotes
+from build_static_data import INDICES, STOCKS, dividend_yield, live_market, live_snapshots, main, publish_snapshot, tencent_quotes
 
 
 class StaticDataTests(unittest.TestCase):
@@ -84,6 +84,69 @@ class StaticDataTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(SourceError, "未更新至最近交易日 2026-11-27"):
             live_snapshots([], provider, None)
+
+    def test_preopen_market_keeps_both_totals_on_the_selected_close_date(self):
+        def market_data(label, endpoint, **params):
+            if endpoint == "exchange_a_share_turnover":
+                by_date = {"2026-12-01": 1_901_965_950_558.32, "2026-12-02": 1_820_122_339_540.75}
+                day = params["date"]
+                return [{"日期": day, "成交金额": by_date[day]}]
+            if endpoint == "stock_fund_flow_market_em":
+                return [
+                    {"日期": "2026-12-02", "主力净流入-净额": 13_092_245_504},
+                    {"日期": "2026-12-03", "主力净流入-净额": 123},
+                ]
+            return None
+
+        provider = SimpleNamespace(optional=market_data, warnings=[])
+        market = live_market(provider, "2026-12-02", "2026-12-01", {}, None, same_session=False)
+        self.assertEqual(market["turnover"], 1_820_122_339_540.75)
+        self.assertEqual(market["turnoverChange"], -.043031)
+        self.assertEqual(market["netFlow"], 13_092_245_504)
+        self.assertEqual(market["totalsSources"], {"turnover": "上交所、深交所日度统计", "netFlow": "东方财富Choice"})
+
+    def test_missing_totals_keep_same_date_live_values_and_provenance(self):
+        previous = {
+            "meta": {"mode": "live", "tradingDate": "2026-12-02"},
+            "turnover": 1_820_122_339_540.75, "turnoverChange": -.043031, "netFlow": 0,
+            "totalsSources": {"turnover": "上交所、深交所日度统计", "netFlow": "东方财富Choice"},
+        }
+        provider = SimpleNamespace(optional=lambda *args, **params: None, warnings=[])
+        market = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=False)
+        for key in ("turnover", "turnoverChange", "netFlow", "totalsSources"):
+            self.assertEqual(market[key], previous[key])
+
+    def test_missing_totals_never_copy_a_different_trade_date_or_demo(self):
+        def market_data(label, endpoint, **params):
+            if endpoint == "stock_fund_flow_market_em":
+                return [{"日期": "2026-12-03", "主力净流入-净额": 123}]
+            return None
+
+        for mode, day in (("live", "2026-12-01"), ("demo", "2026-12-02")):
+            with self.subTest(mode=mode, day=day):
+                provider = SimpleNamespace(optional=market_data, warnings=[])
+                previous = {"meta": {"mode": mode, "tradingDate": day}, "turnover": 900, "netFlow": 10}
+                market = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=False)
+                self.assertIsNone(market["turnover"])
+                self.assertIsNone(market["turnoverChange"])
+                self.assertIsNone(market["netFlow"])
+
+    def test_archived_close_flow_fills_missing_value_without_replacing_exact_value(self):
+        def market_data(label, endpoint, **params):
+            if endpoint == "archived_market_fund_flow":
+                return [{"日期": params["date"], "主力净流入-净额": 13_092_000_000}]
+            return None
+
+        provider = SimpleNamespace(optional=market_data, warnings=[])
+        market = live_market(provider, "2026-12-02", "2026-12-01", {}, None, same_session=False)
+        self.assertEqual(market["netFlow"], 13_092_000_000)
+        self.assertEqual(market["totalsSources"]["netFlow"], "QuantAgentChat历史归档")
+
+        previous = {"meta": {"mode": "live", "tradingDate": "2026-12-02"},
+                    "netFlow": 13_092_245_504, "totalsSources": {"netFlow": "东方财富Choice"}}
+        market = live_market(provider, "2026-12-02", "2026-12-01", {}, previous, same_session=False)
+        self.assertEqual(market["netFlow"], 13_092_245_504)
+        self.assertEqual(market["totalsSources"]["netFlow"], "东方财富Choice")
 
     def test_file_update_rolls_back_if_replacing_manifest_fails(self):
         with tempfile.TemporaryDirectory() as directory:

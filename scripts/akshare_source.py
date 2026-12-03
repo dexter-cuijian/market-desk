@@ -2,10 +2,12 @@
 
 import json
 import math
+import re
 import subprocess
 import sys
 import time
 from datetime import date, timedelta
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -164,6 +166,75 @@ def matching_row(rows, day, column="日期"):
     return next((row for row in reversed(rows or []) if str(row.get(column))[:10] == day), {})
 
 
+def exchange_a_share_turnover(date):
+    """Read the four A-share boards from the exchanges' dated daily reports."""
+    from akshare.utils import http
+    from openpyxl import load_workbook
+
+    # Shanghai publishes both boards in 亿元. https://www.sse.com.cn/market/stockdata/overview/day/
+    shanghai = http.get(
+        "https://query.sse.com.cn/commonQuery.do",
+        params={"sqlId": "COMMON_SSE_SJ_GPSJ_CJGK_MRGK_C", "PRODUCT_CODE": "01,03",
+                "type": "inParams", "SEARCH_DATE": date},
+        headers={"Referer": "https://www.sse.com.cn/", "User-Agent": "Mozilla/5.0"},
+        timeout=6,
+    )
+    shanghai.raise_for_status()
+    shanghai_amounts = {
+        row["PRODUCT_CODE"]: number(row.get("TRADE_AMT"))
+        for row in shanghai.json()["result"]
+        if row.get("TRADE_DATE") == date.replace("-", "")
+    }
+    main_sh, star = (shanghai_amounts.get(code) for code in ("01", "03"))
+    if not all(value is not None and value > 0 for value in (main_sh, star)):
+        return []
+
+    # Shenzhen publishes yuan and returns an empty sheet for dates with no session.
+    # https://www.szse.cn/market/overview/index.html
+    shenzhen = http.get(
+        "https://www.szse.cn/api/report/ShowReport",
+        params={"SHOWTYPE": "xlsx", "CATALOGID": "1803_sczm", "TABKEY": "tab1", "txtQueryDate": date,
+                "random": "0.39339437497296137"},
+        timeout=6,
+    )
+    shenzhen.raise_for_status()
+    workbook = load_workbook(BytesIO(shenzhen.content), read_only=True, data_only=True)
+    try:
+        # The exchange's generated workbook reports an A1 sheet dimension even when it has rows.
+        sheet = workbook.active
+        sheet.reset_dimensions()
+        rows = sheet.iter_rows(values_only=True)
+        header = next(rows, ())
+        if "证券类别" not in header or "成交金额(元)" not in header:
+            return []
+        category, amount = header.index("证券类别"), header.index("成交金额(元)")
+        shenzhen_amounts = {
+            str(row[category]).strip(): number(str(row[amount]).replace(",", ""))
+            for row in rows if len(row) > max(category, amount)
+        }
+    finally:
+        workbook.close()
+    main_sz, chinext = (shenzhen_amounts.get(board) for board in ("主板A股", "创业板A股"))
+    if not all(value is not None and value > 0 for value in (main_sz, chinext)):
+        return []
+    return [{"日期": date, "成交金额": round((main_sh + star) * 100_000_000 + main_sz + chinext, 2)}]
+
+
+def archived_market_fund_flow(date):
+    """Read the dated daily aggregate when the direct market feed is unavailable."""
+    from akshare.utils import http
+
+    response = http.get(f"https://quantagent.chat/market/moneyflow/{date}", timeout=6)
+    response.raise_for_status()
+    summary = re.search(
+        r'<p class="seo-lead">\s*(\d{4}-\d{2}-\d{2}) A股主力资金净额 ([+-]?\d+(?:\.\d+)?)亿元[，。]',
+        response.content.decode("utf-8"),
+    )
+    if not summary or summary[1] != date:
+        return []
+    return [{"日期": date, "主力净流入-净额": round(float(summary[2]) * 100_000_000, 2)}]
+
+
 def reports_date(day):
     cutoff_days = {(12, 31): 120, (3, 31): 30, (6, 30): 60, (9, 30): 30}
     ended = (
@@ -205,8 +276,15 @@ def main():
             warnings.simplefilter("ignore")
             import akshare as ak
             ak.set_timeout(8)
-            items = getattr(ak, function)(**json.loads(params))
-            data = items.to_json(orient="records", date_format="iso", force_ascii=False)
+            extra_sources = {
+                "exchange_a_share_turnover": exchange_a_share_turnover,
+                "archived_market_fund_flow": archived_market_fund_flow,
+            }
+            if function in extra_sources:
+                data = json.dumps(extra_sources[function](**json.loads(params)), ensure_ascii=False)
+            else:
+                items = getattr(ak, function)(**json.loads(params))
+                data = items.to_json(orient="records", date_format="iso", force_ascii=False)
         print(data)
     except ModuleNotFoundError:
         return 3

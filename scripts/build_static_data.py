@@ -30,6 +30,9 @@ DEMO_DAY = date(2026, 11, 27)
 DEMO_TIME = "2026-11-27T16:20:00+08:00"
 DEMO_SOURCE = "本站生成的演示数据"
 BENCHMARK = "sh000300"
+EXCHANGE_TURNOVER_SOURCE = "上交所、深交所日度统计"
+EASTMONEY_FLOW_SOURCE = "东方财富Choice"
+TENCENT_FLOW_SOURCE = "腾讯证券沪深A股个股汇总"
 
 # Display metadata and scale parameters for the deterministic synthetic example.
 # code, name, market, industry, initial price, typical volume, PE, PB, dividend yield
@@ -333,14 +336,71 @@ def market_breadth(spot):
     }
 
 
-def previous_turnover(previous, trading_day, prior_day, turnover):
-    if not previous or previous["meta"]["mode"] != "live" or turnover is None:
-        return None
-    if previous["meta"]["tradingDate"] == trading_day and previous.get("turnover") == turnover:
-        return previous.get("turnoverChange")
-    if previous["meta"]["tradingDate"] == prior_day and previous.get("turnover"):
-        return rounded(turnover / previous["turnover"] - 1)
-    return None
+def exchange_turnover(provider, day):
+    rows = provider.optional("沪深A股日度成交额", "exchange_a_share_turnover", limit=18, date=day)
+    value = number(matching_row(rows, day).get("成交金额"))
+    return value if value is not None and value > 0 else None
+
+
+def market_totals(provider, trading_day, prior_day, spot, previous):
+    previous = previous if previous and previous["meta"]["mode"] == "live" else {}
+    previous_day = previous.get("meta", {}).get("tradingDate")
+    previous_sources = previous.get("totalsSources", {})
+    same_day = previous if previous_day == trading_day else {}
+    sh_sz_spot = [row for code, row in spot.items() if code.startswith(("0", "3", "6"))]
+    sources = {}
+
+    turnover = exchange_turnover(provider, trading_day)
+    turnover_change = None
+    if turnover is not None:
+        sources["turnover"] = EXCHANGE_TURNOVER_SOURCE
+        prior_turnover = None
+        if previous_sources.get("turnover") == EXCHANGE_TURNOVER_SOURCE:
+            if previous_day == prior_day:
+                prior_turnover = number(previous.get("turnover"))
+            elif same_day.get("turnover") == turnover:
+                turnover_change = number(same_day.get("turnoverChange"))
+        if turnover_change is None:
+            prior_turnover = prior_turnover or exchange_turnover(provider, prior_day)
+            if prior_turnover:
+                turnover_change = rounded(turnover / prior_turnover - 1)
+    elif number(same_day.get("turnover")) is not None:
+        turnover = number(same_day["turnover"])
+        turnover_change = number(same_day.get("turnoverChange"))
+        if previous_sources.get("turnover"):
+            sources["turnover"] = previous_sources["turnover"]
+    else:
+        amounts = [number(row.get("成交额")) for row in sh_sz_spot]
+        amounts = [amount for amount in amounts if amount is not None]
+        if len(amounts) >= 4500:
+            turnover = round(sum(amounts), 2)
+            sources["turnover"] = "沪深A股个股成交额汇总"
+        else:
+            provider.warnings.append("缺少同日市场成交额")
+
+    net = provider.optional("东方财富大盘资金流", "stock_fund_flow_market_em")
+    net_flow = number(matching_row(net, trading_day).get("主力净流入-净额"))
+    if net_flow is not None:
+        sources["netFlow"] = EASTMONEY_FLOW_SOURCE
+    elif number(same_day.get("netFlow")) is not None:
+        net_flow = number(same_day["netFlow"])
+        if previous_sources.get("netFlow"):
+            sources["netFlow"] = previous_sources["netFlow"]
+    else:
+        stock_flows = [number(row.get("主力净流入-净额")) for row in sh_sz_spot]
+        coverage = [value for value in stock_flows if value is not None]
+        if len(coverage) >= 4500:
+            net_flow = round(sum(coverage), 2)
+            sources["netFlow"] = TENCENT_FLOW_SOURCE
+        else:
+            archive = provider.optional("大盘资金流历史归档", "archived_market_fund_flow", date=trading_day)
+            net_flow = number(matching_row(archive, trading_day).get("主力净流入-净额"))
+            if net_flow is not None:
+                sources["netFlow"] = "QuantAgentChat历史归档"
+            else:
+                provider.warnings.append("大盘主力资金流暂无同日数据")
+
+    return {"turnover": turnover, "turnoverChange": turnover_change, "netFlow": net_flow, "totalsSources": sources}
 
 
 def live_market(provider, trading_day, prior_day, spot, previous, same_session):
@@ -361,23 +421,9 @@ def live_market(provider, trading_day, prior_day, spot, previous, same_session):
         if key not in breadth:
             rows = provider.optional(label, endpoint, allow_empty=True, date=compact)
             breadth[key] = len(rows) if rows is not None else None
-    amounts = [number(row.get("成交额")) for row in spot.values()]
-    amounts = [amount for amount in amounts if amount is not None]
-    turnover = round(sum(amounts), 2) if len(amounts) >= 4500 else None
     if breadth["up"] is None:
         provider.warnings.append("缺少同日市场涨跌家数")
-    if turnover is None:
-        provider.warnings.append("缺少同日市场成交额")
-    net = provider.optional("大盘主力资金流", "stock_fund_flow_market_em")
-    net_flow = number(matching_row(net, trading_day).get("主力净流入-净额"))
-    if net_flow is None:
-        stock_flows = [number(row.get("主力净流入-净额")) for row in spot.values()]
-        coverage = [value for value in stock_flows if value is not None]
-        if len(coverage) >= 4500:
-            net_flow = round(sum(coverage), 2)
-            provider.warnings.append("大盘主力资金流采用腾讯沪深个股数据汇总")
-        elif net is not None:
-            provider.warnings.append("大盘主力资金流暂无同日数据")
+    totals = market_totals(provider, trading_day, prior_day, spot, previous)
 
     sectors = []
     if same_session:
@@ -399,10 +445,8 @@ def live_market(provider, trading_day, prior_day, spot, previous, same_session):
         sentiment = "多数上涨" if up >= .6 else "多数下跌" if up <= .4 else "涨跌分化"
     return {
         "breadth": breadth,
-        "turnover": turnover,
-        "turnoverChange": previous_turnover(previous, trading_day, prior_day, turnover),
+        **totals,
         "northbound": None,
-        "netFlow": net_flow,
         "sentiment": sentiment,
         "sectors": sectors,
     }
@@ -489,8 +533,6 @@ def live_snapshots(identities, provider, previous):
     ], "股票代码")
     market = live_market(provider, trading_day, prior_day, stock_spot, previous, same_session)
     if old_live and trading_day == previous["meta"]["tradingDate"]:
-        if previous.get("turnover") is not None and market["turnover"] is None:
-            raise SourceError("同一交易日的市场汇总暂缺，已保留上次行情")
         if previous.get("sectors") and not market["sectors"]:
             raise SourceError("同一交易日的行业行情暂缺，已保留上次行情")
 
