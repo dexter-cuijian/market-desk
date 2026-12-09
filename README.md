@@ -1,5 +1,7 @@
 # 观潮 · 市场研究台
 
+[在线使用](https://dexter-cuijian.github.io/market-desk/) · [作品分发站](https://dexter-cuijian.github.io/#projects)
+
 面向个人投资者的 A 股收盘与分时研究网站。界面、收盘快照与模型结果由 GitHub Pages 提供静态文件。用户配置保存在当前浏览器。
 
 > 本站仅用于个人学习、研究和记录，不构成任何投资建议。行情数据可能存在延迟或错误，请以交易所和券商官方数据为准。回测结果不代表未来收益。
